@@ -54,6 +54,16 @@ struct base_t
     __host__ virtual void finalize
     ( const::dynamics::base_t & mod ) {  };
 
+    ////////// Host-side state refresh //////////
+    //  Called on the host once per module step,  before the
+    //  eos and the fluxes read any module state.  Where two
+    //  sub-modules each keep a value copy of the same provider
+    //  ( ni_t and ni_eos_t both own the eta provider,  and an
+    //  upload writes only the integrator's copy ),  this is the
+    //  hook that keeps the copies in step.
+    __host__ virtual void prepare
+    ( const::dynamics::base_t & mod ) {  };
+
     ////////// Temporal order //////////
     __host__ virtual int time_order(  ) const { return 1; };
 };

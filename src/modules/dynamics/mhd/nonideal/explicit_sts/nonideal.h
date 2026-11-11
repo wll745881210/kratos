@@ -1019,6 +1019,23 @@ void ni_dtlim_k( const bdt_T b_d, const eta_T f_eta,
 };
 
 ////////////////////////////////////////////////////////////
+//  The integrator and the eos each own a value copy of the
+//  eta provider.  Every upload writes the MODULE's copy ( the
+//  copy the fill reads ),  while the parabolic cap inside
+//  ni_eos_t::dt reads the EOS's copy on the device.  Left
+//  alone the eos copy keeps p_d == nullptr for an uploaded
+//  table,  so its eval() returns eta = 0 and the cap is
+//  silently inert.  This interface is the one-way hand-over
+//  used by ni_t::prepare ( see dynamics::integrator::base_t ).
+
+template< class eta_T >
+struct eta_link_t
+{
+    __host__ virtual ~eta_link_t(  ) {  };
+    __host__ virtual void set_eta( const eta_T & ) = 0;
+};
+
+////////////////////////////////////////////////////////////
 //  Integrator wrapper.  Enroll as
 //      mod.enroll< dynamics::mhd::proxy_t,
 //                  mhd_ee::ni::ni_t
@@ -1083,6 +1100,20 @@ struct ni_t : base_T
     //  The wrapped geometry hooks are inherited;  the
     //  kernels above only use edg_f / edg_d / surface /
     //  volume through the wrapped integrator.
+
+    //  Hand the eos its value copy of the eta provider ( see
+    //  eta_link_t ).  An upload happens in a pgen's read/init,
+    //  which does not tell ni_t,  so the sync runs here on the
+    //  host once per step - before the eos evaluates the
+    //  parabolic cap - and also picks up a later re-upload.
+    __host__ virtual void prepare( const::dynamics::base_t & mod )
+    {
+        super_t::prepare( mod );
+        auto * p = dynamic_cast< eta_link_t< eta_T > * >
+                 ( mod.p_eos.get(  ) );
+        if( p ) p->set_eta( eta_p );
+        return;
+    };
 
     __host__ virtual void init
     ( const input & args, const::dynamics::base_t & mod )
@@ -1622,6 +1653,7 @@ template< class eta_T  = const_eta_t,
           class derived_T = crtp::dummy_t >
 struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
     < crtp::helper< ni_eos_t, eta_T, derived_T > >
+    ,     eta_link_t< eta_T >
 {
     using  this_t = ni_eos_t< eta_T, derived_T >;
     using super_t = dynamics::mhd::eos::adiabatic_t
@@ -1647,6 +1679,14 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
     bool          ee_on { false };
     type::float_t  ee_dt { 0 };
     type::float_t ee_dt_fac { 1 };
+
+    //  Take the module's provider copy ( see eta_link_t ):
+    //  p_d and n are the payload every upload writes.
+    __host__ void set_eta( const eta_T & e ) override
+    {
+        eta_p = e;
+        return;
+    };
 
     __host__ virtual void read( const input & args )
     {

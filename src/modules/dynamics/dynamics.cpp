@@ -36,6 +36,8 @@ void base_t::finalize( mesh::mesh_t & mesh )
 
 void base_t::step( mesh::mesh_t & mesh )
 {
+    if( p_itg )
+        p_itg->prepare( * this );
     for( int  step =  0; step < time_order(  ); ++ step )
         this->integrate( mesh , step );
     return;
