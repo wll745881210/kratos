@@ -48,9 +48,15 @@ struct par_t
     //  1 = b + P_out( a_new ) - P_out( a_old ),  cached
     //  between steps ( one representation solve per step ).
     int  ee_writeback;
-    //  ee_dt:  0 = the cycle dt ( the parabolic cap still
-    //  applies );  > 0 = force this dt and relax the cap.
-    //  For the STS / implicit A/B only.
+    //  ee_dt:  the dt TARGET of the implicit edge leg ( and of
+    //  the STS A/B ).  0 = no target:  the cycle runs at the
+    //  ideal CFL.  > 0 = the cycle dt is capped at
+    //  ee_dt_fac * ee_dt ( `[nonideal] ee_dt_fac`,  default 1,
+    //  a plain factor -- 2 or 5 lets a sweep approach the ideal
+    //  CFL without editing ee_dt,  0.9 buys margin ).  It is a
+    //  BOUND,  never an override:  min( ideal CFL, fac * ee_dt ).
+    //  The Ohmic / ambipolar parabolic cap is NOT applied while
+    //  the leg actually diffuses ( ee_enable && ee_solve ).
     float_t   ee_dt;
     //  ee_a_bridge:  representation IN,  M1 a = M12 b,
     //  when no edge state is available ( first step /

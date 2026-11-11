@@ -1147,6 +1147,32 @@ struct ni_t : base_T
                   " mode = 2 are two different implicit legs;"
                   "  use one." );
             }
+            //  The edge leg OWNS the whole diffusive update:
+            //  it steps the state itself inside diffuse() and
+            //  the coupled / split sweeps below must not run.
+            //  mode = 0 asks for the coupled explicit emf in
+            //  calc_flx,  so together they would add the same
+            //  Ohmic + ambipolar term TWICE ( and the Ohmic
+            //  heating twice in intg_flx ).  That is a
+            //  configuration error,  not a numerical one --
+            //  refuse instead of silently skipping what the
+            //  par asked for.
+            //  ee_solve = 0 is the DIAGNOSTIC leg:  it packs
+            //  eta,  prints the divergence and leaves the
+            //  state bit-identical,  so there the coupled emf
+            //  IS the only diffusion and mode = 0 is legal.
+            if( ee_s.par.solve && mode == 0 )
+            {
+                throw std::runtime_error
+                ( "mhd_ee::ni:  [nonideal] ee_enable = 1 and"
+                  " ee_solve = 1 with mode = 0:  the edge-centred"
+                  " leg owns the whole diffusive update,  so the"
+                  " coupled explicit emf ( mode = 0 ) would add"
+                  " the same Ohmic + ambipolar term a second"
+                  " time.  Set mode = 1 ( the edge leg ignores"
+                  " the split sweep ),  or ee_solve = 0 for the"
+                  " diagnostic leg." );
+            }
             dynamics::mhd::fld_t::need_ni_ee = true;
         }
         sts = args.get< int >( "nonideal", "sts", 0 ) != 0;
@@ -1244,7 +1270,11 @@ struct ni_t : base_T
         super_t::calc_flx( b_d, d, f_eos, f_rec, f_rie,
                            step, dev );
         //  Coupled mode only;  split mode uses diffuse().
-        if( ! on || mode != 0 )
+        //  The edge leg also owns the update,  so nothing is
+        //  added here either ( ni_t::read() already refuses
+        //  that combination;  this is the belt ).
+        if( ! on || mode != 0
+         || ( ee_s.par.enable && ee_s.par.solve ) )
             return;
         //  ni_cur_k reads the bf ghost shell,  so the edge
         //  exchange must have completed:  sync all streams
@@ -1272,7 +1302,8 @@ struct ni_t : base_T
     {
         super_t::intg_flx( b_d, d, f_eos, step, dev );
         //  Coupled mode only;  split mode uses diffuse().
-        if( ! on || mode != 0 )
+        if( ! on || mode != 0
+         || ( ee_s.par.enable && ee_s.par.solve ) )
             return;
         const auto res = this->cons_res( b_d );
         return dev.launch
@@ -1297,14 +1328,13 @@ struct ni_t : base_T
     {
         if( ! on )
             return;
-        //  One dt for the whole sweep.  ee_dt > 0 is the
-        //  Forced-dt override:  it lets the implicit edge leg run
-        //  at the same large dt as STS,  instead of the
-        //  parabolic cap that ni_eos_t applies.
-        const type::float_t dt_use
-            ( ( ee_s.par.enable || sts )
-              && ee_s.par.ee_dt > 0
-              ? ee_s.par.ee_dt : mesh.p_cyc->dt(  ) );
+        //  One dt for the whole sweep --  the SAME number the
+        //  ideal step was advanced with.  ni_eos_t::dt() already
+        //  folds in the ee_dt target ( min( ideal CFL,
+        //  ee_dt_fac * ee_dt ) ),  so recomputing it here from
+        //  ee_dt alone would let the sweep disagree with the
+        //  cycle it is part of.
+        const type::float_t dt_use( mesh.p_cyc->dt(  ) );
         if( ee_s.par.enable )
         {
             //  The edge-centred leg.  It owns the whole
@@ -1317,6 +1347,23 @@ struct ni_t : base_T
             auto & dev ( * mod.p_dev );
             dev.sync_all_streams(  );
             mod.p_bdk->act_bnd( mesh, 0 );
+            dev.sync_all_streams(  );
+            //  The eta providers read the PRIMITIVES ( w,  and
+            //  for a profile eta also rho / T ),  and the ideal
+            //  step leaves them one step old --  the mode = 2
+            //  and split branches below refresh them for the
+            //  same reason.  Without this the edge leg packs
+            //  eta from the pre-step state.
+            for( auto & d : mod )
+            {
+                auto b_d
+                    ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+                b_d.dt   = dt_use;
+                dev.launch
+                ( ni_hydro_k< decltype( b_d ) >,
+                  this->cons_res( b_d ),
+                  d.stream, b_d );
+            }
             dev.sync_all_streams(  );
             if( ee_s.par.solve )
             {
@@ -1589,11 +1636,17 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
     // the cap is relaxed when mode == 2.
     bool    sts { false };
     bool    imp { false };
-    //  ee_enable + ee_dt > 0 forces the dt:  the
-    //  implicit edge solve gets the dt it was asked for,
-    //  not the parabolic cap.
+    //  ee_on is the RUNNING edge leg ( ee_enable && ee_solve ),
+    //  not just ee_enable:  the diagnostic leg ( ee_solve = 0 )
+    //  does not diffuse,  so it must keep the parabolic cap.
+    //  The implicit edge solve is unconditionally stable,  so
+    //  the Ohmic / ambipolar cap is NOT applied when it runs;
+    //  ee_dt > 0 is an UPPER BOUND on the cycle dt,  scaled by
+    //  ee_dt_fac ( default 1 ),  never an override of the ideal
+    //  CFL:      dt = min( ideal CFL, ee_dt_fac * ee_dt ).
     bool          ee_on { false };
     type::float_t  ee_dt { 0 };
+    type::float_t ee_dt_fac { 1 };
 
     __host__ virtual void read( const input & args )
     {
@@ -1602,9 +1655,19 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
         sts = args.get< int >( "nonideal", "sts", 0 ) != 0;
         imp = args.get< int >( "nonideal", "mode", 0 ) == 2;
         ee_on = args.get< int >
-              ( "nonideal", "ee_enable", 0 ) != 0;
+              ( "nonideal", "ee_enable", 0 ) != 0
+             && args.get< int >
+              ( "nonideal", "ee_solve", 0 ) != 0;
         ee_dt = args.get< type::float_t >
               ( "nonideal", "ee_dt", 0 );
+        ee_dt_fac = args.get< type::float_t >
+              ( "nonideal", "ee_dt_fac", 1. );
+        if( !( ee_dt_fac > 0. ) )
+        {
+            throw std::runtime_error
+            ( "mhd_ee::ni:  [nonideal] ee_dt_fac must be > 0"
+              " ( 1 = use ee_dt as given )." );
+        }
         //  No cap - relaxation clause here:  the implicit
         //  curl - curl leg that would have needed one is not
         //  instantiated in this build.
@@ -1620,12 +1683,6 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
         const super_t & sup = * this;
         auto res = sup.dt( v_p, bc_2, b_m, gamma,
                            i, b_d );
-        //  ee_dt is the forced-dt override:  the cycle dt and
-        //  the diffusion dt must be the same number,  so return
-        //  it here as well ( not just in ni_t::diffuse ).  The
-        //  caller owns the ideal CFL when it forces this.
-        if( ( ee_on || sts ) && ee_dt > 0 )
-            return f_T( ee_dt );
         if( ! eta_p.on )
             return res;
         type::float_t eo, eh, ea;
@@ -1637,9 +1694,14 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
         const f_T fac_oa = f_T( 0.5 ) / geo.n_dim;
         //  The whistler cap tightens the parabolic limit here.
         const f_T fac_h  = f_T( 0.05 );
-        if( ! sts && ! imp
-            && !( ee_on && ee_dt > 0 )
-            && eo + ea > 0 )
+        //  The Ohmic / ambipolar cap is skipped by every leg
+        //  that is not a plain explicit step:  STS ( the RKC
+        //  recursion carries it ),  the face-centred implicit
+        //  solve ( unconditionally stable ) and the edge-centred
+        //  implicit solve ( likewise ).  Note the edge leg keeps
+        //  it OFF even when ee_dt = 0 --  the cap must not come
+        //  back through the cycle dt.
+        if( ! sts && ! imp && ! ee_on && eo + ea > 0 )
             res = __min1( res, fac_oa * d * d
                                / ( eo + ea ) );
         //  The whistler cap:  held for the plain explicit /
@@ -1650,6 +1712,13 @@ struct ni_eos_t : dynamics::mhd::eos::adiabatic_t
         if( eh != 0 && ! sts )
             res = __min1( res, fac_h * d * d
                                / __abs1( eh ) );
+        //  ee_dt ( scaled by ee_dt_fac ) is an upper bound,  not
+        //  an override:  the ideal CFL above stays binding,  so
+        //  a forced dt can shorten a cycle but never make the
+        //  ideal leg unstable.  ni_t::diffuse() takes the cycle
+        //  dt from p_cyc,  which is this number.
+        if( ( ee_on || sts ) && ee_dt > 0 )
+            res = __min1( res, f_T( ee_dt_fac ) * f_T( ee_dt ) );
         return res;
     };
 };
