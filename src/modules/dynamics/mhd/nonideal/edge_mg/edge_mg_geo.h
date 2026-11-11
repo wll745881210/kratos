@@ -109,11 +109,10 @@ struct geo_cart_t
         return;
     };
 
-    //  The metric of the local orthonormal triad:  the arc
-    //  length per unit xi along each axis,  s_a = | dx/dxi_a |.
-    //  The assembly works in that triad ( see basis_at ),  so
-    //  these three numbers -- not the Jacobian -- are what it
-    //  needs,  and the rotation never has to be formed.
+    //  The metric:  the arc length per unit xi along the
+    //  three directions.  The assembly works in the local
+    //  orthonormal triad,  so these three numbers ( not the
+    //  Jacobian ) are what it needs.
     __host__ __device__ void scale
     ( const idx_t &, const float2_t ( & )[ 3 ],
       float2_t ( & s )[ 3 ] ) const
@@ -173,17 +172,134 @@ struct geo_sph_t
     float2_t  th0, dth;      // theta at the cell faces
     float2_t  ph0, dph;      // phi at the cell faces ( dph = 2 pi
                              // when the phi axis is thin )
+    //  Stretched ( non-uniform ) r / theta:  the face
+    //  coordinates live in the block's geo tables.  One POD
+    //  is passed both to the host ( face areas, the write-
+    //  back tables ) and to the kernels,  so it carries both
+    //  the host and the device table;  each compilation pass
+    //  dereferences only the one it can.  `stretch` false
+    //  keeps the uniform path bit-identical ( no table read ).
+    const float_t * xfh[ 2 ] { nullptr, nullptr };
+    const float_t * xfd[ 2 ] { nullptr, nullptr };
+    //  The cell centres are the MESH's own numbers,  not a second
+    //  convention:  a stretched block stores them in `xv` ( the
+    //  r^3 centroid radially,  the sin-weighted theta centre
+    //  angularly ),  and re-deriving them from the two faces
+    //  would differ at O(h^2).  Only the tab path reads them.
+    const float_t * xvh[ 2 ] { nullptr, nullptr };
+    const float_t * xvd[ 2 ] { nullptr, nullptr };
+    int               n_gh { 0 };
+    bool            tab_r { false };
+    bool           tab_th { false };
 
     ////////// Functions //////////
-    __host__ __device__ void map
-    ( const idx_t & i, const float2_t ( & xi )[ 3 ],
-      float2_t ( & x )[ 3 ], float2_t ( & J )[ 3 ][ 3 ],
-      float2_t & det ) const
+    __host__ __device__ float2_t xf_tab
+    ( const int & a, const int & i ) const
     {
-        const float2_t r  = r0 + ( float2_t( i[ 0 ] ) + xi[ 0 ] ) * dr;
-        const float2_t ta = th0 + float2_t( i[ 1 ] ) * dth;
+#ifdef __CUDA_ARCH__
+        return xfd[ a ][ i + n_gh ];
+#else
+        return xfh[ a ][ i + n_gh ];
+#endif
+    };
+
+    __host__ __device__ float2_t xv_tab
+    ( const int & a, const int & i ) const
+    {
+#ifdef __CUDA_ARCH__
+        return xvd[ a ][ i + n_gh ];
+#else
+        return xvh[ a ][ i + n_gh ];
+#endif
+    };
+
+    //  The NODE ( face ) coordinates and the spacing of the cell
+    //  that starts there.  The uniform path is the analytic
+    //  expression;  a stretched axis reads its own face table.
+    __host__ __device__ float2_t r_node( const int & i ) const
+    {
+        return tab_r ? xf_tab( 0, i ) : r0 + float2_t( i ) * dr;
+    };
+    __host__ __device__ float2_t th_node( const int & j ) const
+    {
+        return tab_th ? xf_tab( 1, j ) : th0 + float2_t( j ) * dth;
+    };
+    __host__ __device__ float2_t dr_cell( const int & i ) const
+    {
+        return tab_r ? xf_tab( 0, i + 1 ) - xf_tab( 0, i ) : dr;
+    };
+    __host__ __device__ float2_t dth_cell( const int & j ) const
+    {
+        return tab_th ? xf_tab( 1, j + 1 ) - xf_tab( 1, j ) : dth;
+    };
+
+    //  The cell centres.  Uniform:  the analytic expressions
+    //  the kernels always used ( bit-identical ).  Stretched:
+    //  the mesh's own `xv` entry,  so the point where the
+    //  tensor is sampled is the point the mesh calls a centre.
+    __host__ __device__ float2_t r_centre( const int & i ) const
+    {
+        return tab_r
+             ? xv_tab( 0, i )
+             : r0 + ( float2_t( i ) + float2_t( 0.5 ) ) * dr;
+    };
+
+    __host__ __device__ float2_t theta_centre
+    ( const int & j ) const
+    {
+        if( tab_th )
+        {
+            return xv_tab( 1, j );
+        }
+        const float2_t ta = th0 + float2_t( j ) * dth;
         const float2_t ma = cos( ta );
         const float2_t mb = cos( ta + dth );
+        return acos( float2_t( 0.5 ) * ( ma + mb ) );
+    };
+
+    __host__ __device__ float2_t phi_centre( const int & k ) const
+    {
+        return ph0 + ( float2_t( k ) + float2_t( 0.5 ) ) * dph;
+    };
+
+    //  One quadrature point:  the coordinates and the three
+    //  metric factors.  `map` and `scale` share this,  so the
+    //  triad the assembly uses and the Jacobian it differentiates
+    //  are always the same point.
+    struct pt_t
+    {
+        float2_t r, drdxi, th, st, ct, dtdxi, ph, sp, cp;
+        float2_t ma, mb;   //  cos of the two theta faces
+    };
+
+    __host__ __device__ void point
+    ( const idx_t & i, const float2_t ( & xi )[ 3 ], pt_t & p ) const
+    {
+        float2_t r, drdxi, ma, mb;
+        if( tab_r )
+        {
+            const float2_t ra = xf_tab( 0, i[ 0 ] );
+            const float2_t rb = xf_tab( 0, i[ 0 ] + 1 );
+            r     = ra + xi[ 0 ] * ( rb - ra );
+            drdxi = rb - ra;
+        }
+        else
+        {
+            r     = r0 + ( float2_t( i[ 0 ] ) + xi[ 0 ] ) * dr;
+            drdxi = dr;
+        }
+        if( tab_th )
+        {
+            ma = cos( xf_tab( 1, i[ 1 ] ) );
+            mb = cos( xf_tab( 1, i[ 1 ] + 1 ) );
+        }
+        else
+        {
+            const float2_t ta = th0
+                + float2_t( i[ 1 ] ) * dth;
+            ma = cos( ta );
+            mb = cos( ta + dth );
+        }
         const float2_t mu = ma + xi[ 1 ] * ( mb - ma );
         //  theta from mu,  numerically stable near mu = 1:
         //  arccos( 1 - eps ) loses ~ sqrt( eps_machine/eps
@@ -200,13 +316,34 @@ struct geo_sph_t
             + ( float2_t( i[ 2 ] ) + xi[ 2 ] ) * dph;
         const float2_t sp = sin( ph );
         const float2_t cp = cos( ph );
+        p.r = r;      p.drdxi = drdxi;
+        p.th = th;    p.st = st;    p.ct = ct;    p.dtdxi = dtdxi;
+        p.ph = ph;    p.sp = sp;    p.cp = cp;
+        p.ma = ma;    p.mb = mb;
+        return;
+    };
+
+    __host__ __device__ void map
+    ( const idx_t & i, const float2_t ( & xi )[ 3 ],
+      float2_t ( & x )[ 3 ], float2_t ( & J )[ 3 ][ 3 ],
+      float2_t & det ) const
+    {
+        pt_t p;
+        point( i, xi, p );
+        const float2_t & r     = p.r;
+        const float2_t & drdxi = p.drdxi;
+        const float2_t & st    = p.st;
+        const float2_t & ct    = p.ct;
+        const float2_t & dtdxi = p.dtdxi;
+        const float2_t & sp    = p.sp;
+        const float2_t & cp    = p.cp;
         x[ 0 ] = r * st * cp;
         x[ 1 ] = r * st * sp;
         x[ 2 ] = r * ct;
         //  J = [ dx/dxi_0 | dx/dxi_1 | dx/dxi_2 ]
-        J[ 0 ][ 0 ] =  dr * st * cp;
-        J[ 1 ][ 0 ] =  dr * st * sp;
-        J[ 2 ][ 0 ] =  dr * ct;
+        J[ 0 ][ 0 ] = drdxi * st * cp;
+        J[ 1 ][ 0 ] = drdxi * st * sp;
+        J[ 2 ][ 0 ] = drdxi * ct;
         J[ 0 ][ 1 ] =  r * ct * cp * dtdxi;
         J[ 1 ][ 1 ] =  r * ct * sp * dtdxi;
         J[ 2 ][ 1 ] = -r * st      * dtdxi;
@@ -214,42 +351,37 @@ struct geo_sph_t
         J[ 1 ][ 2 ] =  r * st * cp * dph;
         J[ 2 ][ 2 ] =  float2_t( 0 );
         //  orthogonal columns,  right-handed for dtdxi > 0
-        det = fabs( dr * dtdxi * r * r * st * dph );
+        det = fabs( drdxi * dtdxi * r * r * st * dph );
         return;
     };
 
     //  The metric of the local orthonormal triad:
     //      s_r = dr/dxi_0,  s_th = r dtheta/dxi_1,
-    //      s_ph = r sin(theta) dphi/dxi_2 ,
-    //  i.e. the column norms of J.  Only the theta metric
-    //  needs the same mu -> theta inversion that map() does,
-    //  so this is not a second full coordinate evaluation;
-    //  keep the two in step.
+    //      s_ph = r sin(theta) dphi/dxi_2 .
+    //  J = R diag( s ) with R = [ e_r | e_th | e_ph ] for this
+    //  map,  so these are all a vector in the triad needs and
+    //  the operator never forms R.
     __host__ __device__ void scale
     ( const idx_t & i, const float2_t ( & xi )[ 3 ],
       float2_t ( & s )[ 3 ] ) const
     {
-        const float2_t r  = r0 + ( float2_t( i[ 0 ] ) + xi[ 0 ] ) * dr;
-        const float2_t ta = th0 + float2_t( i[ 1 ] ) * dth;
-        const float2_t ma = cos( ta );
-        const float2_t mb = cos( ta + dth );
-        const float2_t mu = ma + xi[ 1 ] * ( mb - ma );
-        const float2_t th = float2_t( 2 )
-            * asin( sqrt( __max1( float2_t( 0.5 )
-                                * ( float2_t( 1 ) - mu ),
-                                float2_t( 0 ) ) ) );
-        const float2_t st = sin( th );
-        s[ 0 ] = dr;
-        s[ 1 ] = r * ( ma - mb ) / __max1( st, float2_t( 1.e-30 ) );
-        s[ 2 ] = r * st * dph;
+        pt_t p;
+        point( i, xi, p );
+        s[ 0 ] = p.drdxi;
+        //  the same association as the original metric
+        //  ( r * ( ma - mb ) / st ),  so the uniform path
+        //  is bit-identical,  not merely equivalent
+        s[ 1 ] = p.r * ( p.ma - p.mb )
+               / __max1( p.st, float2_t( 1.e-30 ) );
+        s[ 2 ] = p.r * p.st * dph;
         return;
     };
 
     __host__ __device__ void node_x
     ( const idx_t & nd, float2_t ( & x )[ 3 ] ) const
     {
-        const float2_t r  = r0  + float2_t( nd[ 0 ] ) * dr;
-        const float2_t th = th0 + float2_t( nd[ 1 ] ) * dth;
+        const float2_t r  = r_node( nd[ 0 ] );
+        const float2_t th = th_node( nd[ 1 ] );
         const float2_t ph = ph0 + float2_t( nd[ 2 ] ) * dph;
         x[ 0 ] = r * sin( th ) * cos( ph );
         x[ 1 ] = r * sin( th ) * sin( ph );
@@ -269,11 +401,19 @@ struct geo_sph_t
 __host__ bool geo_cart_from
 ( const geo_t & geo, geo_cart_t & g );
 
-//  The spherical policy needs a uniform ( r, theta ) grid:
-//  the mu parameterisation is per cell and the tables are
-//  not carried on the device yet.  phi is uniform by
-//  construction ( stretched phi does not exist here ).
+//  The spherical policy accepts a uniform ( r, theta ) grid
+//  ( the analytic path,  bit-identical to what every existing
+//  gate exercises ) and a stretched one,  in which case the
+//  face tables are carried by the policy.  `geo_d` is the
+//  DEVICE copy of the same block,  needed because a kernel
+//  must read the device table and the host rebuild the host
+//  one.  phi stays uniform by construction.
 
+__host__ bool geo_sph_from
+( const geo_t & geo, const geo_t & geo_d, geo_sph_t & g );
+
+//  Host-only build ( the write-back tables never see a
+//  kernel,  so the device table may be null there ).
 __host__ bool geo_sph_from
 ( const geo_t & geo, geo_sph_t & g );
 

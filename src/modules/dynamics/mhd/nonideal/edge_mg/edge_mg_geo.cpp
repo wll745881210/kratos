@@ -16,7 +16,7 @@ namespace mhd_ee::ni::edge_mg
 {
 
 __host__ bool geo_sph_from
-( const geo_t & geo, geo_sph_t & g )
+( const geo_t & geo, const geo_t & geo_d, geo_sph_t & g )
 {
     //  the TYPE check first: without it a cartesian block is
     //  happily read as a spherical one ( the uniform-grid test
@@ -26,17 +26,51 @@ __host__ bool geo_sph_from
     {
         return false;
     }
-    for( int a = 0; a < 2; ++ a )
+    //  a stretched phi axis does not exist in this module
+    if( ! geo.is_uniform[ 2 ] )
     {
-        if( ! geo.is_uniform[ a ] )
+        return false;
+    }
+    g.n_gh = geo.n_gh;
+    //  ---- r:  the analytic path stays bit-identical,  the
+    //  stretched one carries the block's face table.  The
+    //  device copy is required for the kernels;  the host copy
+    //  for the face areas and the write-back tables.
+    if( geo.is_uniform[ 0 ] )
+    {
+        g.r0 = geo.x_fc( 0, 0 );
+        g.dr = geo.dx_f( 0, idx_t( 0 ) );
+    }
+    else
+    {
+        if( geo.xf[ 0 ] == nullptr || geo.xv[ 0 ] == nullptr )
         {
             return false;
         }
+        g.xfh[ 0 ] = geo  .xf[ 0 ];
+        g.xfd[ 0 ] = geo_d.xf[ 0 ];   //  null on the host-only path
+        g.xvh[ 0 ] = geo  .xv[ 0 ];
+        g.xvd[ 0 ] = geo_d.xv[ 0 ];
+        g.tab_r    = true;
     }
-    g.r0  = geo.x_fc( 0, 0 );
-    g.dr  = geo.dx_f( 0, idx_t( 0 ) );
-    g.th0 = geo.x_fc( 1, 0 );
-    g.dth = geo.dx_f( 1, idx_t( 0 ) );
+    //  ---- theta
+    if( geo.is_uniform[ 1 ] )
+    {
+        g.th0 = geo.x_fc( 1, 0 );
+        g.dth = geo.dx_f( 1, idx_t( 0 ) );
+    }
+    else
+    {
+        if( geo.xf[ 1 ] == nullptr || geo.xv[ 1 ] == nullptr )
+        {
+            return false;
+        }
+        g.xfh[ 1 ] = geo  .xf[ 1 ];
+        g.xfd[ 1 ] = geo_d.xf[ 1 ];   //  null on the host-only path
+        g.xvh[ 1 ] = geo  .xv[ 1 ];
+        g.xvd[ 1 ] = geo_d.xv[ 1 ];
+        g.tab_th   = true;
+    }
     g.ph0 = geo.x_fc( 2, 0 );
     g.dph = geo.dx_f( 2, idx_t( 0 ) );
     //  ---- the poles, decided WITH A TOLERANCE, by the ONE
@@ -46,6 +80,19 @@ __host__ bool geo_sph_from
     pole_flags( geo, geo.n_ceff, g.pole_lo, g.pole_hi );
     return true;
 };
+
+//  Host-only build:  the write-back tables never reach a
+//  kernel,  so the device table is left null ( a device use
+//  of this object would crash instead of silently reading a
+//  host pointer ).
+__host__ bool geo_sph_from
+( const geo_t & geo, geo_sph_t & g )
+{
+    geo_t none;
+    none.n_gh = geo.n_gh;
+    return geo_sph_from( geo, none, g );
+};
+
 __host__ bool geo_cart_from
 ( const geo_t & geo, geo_cart_t & g )
 {
@@ -70,9 +117,12 @@ __host__ void pole_flags
         return;
     }
     const float2_t th0 = geo.x_fc( 1, 0 );
-    const float2_t dth = geo.dx_f( 1, idx_t( 0 ) );
+    //  the high wall from the FACE coordinate itself,  not
+    //  from  th0 + n * dth  ( that is only the uniform
+    //  formula and reads a stretched theta wrong ).
+    const float2_t th1 = geo.x_fc( 1, int( n_ceff[ 1 ] ) );
     lo = sph_is_axis( th0 );
-    hi = sph_is_axis( th0 + float2_t( int( n_ceff[ 1 ] ) ) * dth );
+    hi = sph_is_axis( th1 );
     return;
 };
 __host__ bool sph_is_axis( const float2_t & th )

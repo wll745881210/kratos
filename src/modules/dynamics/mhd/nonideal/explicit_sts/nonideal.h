@@ -1343,6 +1343,10 @@ struct ni_t : base_T
                   this->cons_res( b_d ), d.stream,
                   b_d, eta_p );
                 auto v = edge_mg::make_view( b_d );
+                //  the host geo for the host half of the
+                //  solver ( stretched blocks carry their face
+                //  tables there )
+                v.p_geo_h = & d.geo(  );
                 ee_s.step( dev, d.stream, v );
                 if( ee_s.last_it >= ee_s.par.ee_iter
                     && ee_s.last_res

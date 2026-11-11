@@ -23,20 +23,17 @@ using type:: float2_t;
 __host__ __device__ inline float2_t eta_theta_centre
 ( const geo_sph_t & g, const int & j )
 {
-    const float2_t ta = g.th0 + float2_t( j ) * g.dth;
-    const float2_t ma = cos( ta );
-    const float2_t mb = cos( ta + g.dth );
-    return acos( float2_t( 0.5 ) * ( ma + mb ) );
+    return g.theta_centre( j );
 };
 __host__ __device__ inline float2_t eta_r_centre
 ( const geo_sph_t & g, const int & i )
 {
-    return g.r0 + ( float2_t( i ) + float2_t( 0.5 ) ) * g.dr;
+    return g.r_centre( i );
 };
 __host__ __device__ inline float2_t eta_ph_centre
 ( const geo_sph_t & g, const int & k )
 {
-    return g.ph0 + ( float2_t( k ) + float2_t( 0.5 ) ) * g.dph;
+    return g.phi_centre( k );
 };
 __host__ __device__ inline void eta_d1_stencil
 ( const int & i, const int & n, const float2_t & cm2,

@@ -181,8 +181,8 @@ private:
     ( const std::vector< float_t > & a );
     __host__ float_t a_from_bf
     ( device::base_t & dev, const view_t & v, const cplx_t & c,
-      const geo_sph_t & g, const bool ( & per )[ 3 ],
-      const float_t & tol );
+      const geo_sph_t & g, const geo_t & geo_h,
+      const bool ( & per )[ 3 ], const float_t & tol );
     __host__ void check_hierarchy
     ( device::base_t & dev, const hier_t & h,
       const std::vector< op_lvl_t > & op, mf_t & mf );
@@ -199,15 +199,15 @@ private:
       const float2_t * p_deta, const float2_t * p_xc );
     __host__ void _build
     ( device::base_t & dev, view_t & v, const par_t & par,
-      const geo_sph_t & g, const cplx_t & c,
+      const geo_sph_t & g, const geo_t & geo_h, const cplx_t & c,
       const bool ( & per )[ 3 ], const float_t & dt );
     __host__ void _bridge_in
     ( device::base_t & dev, const view_t & v, const par_t & par,
-      const geo_sph_t & g, const cplx_t & c,
+      const geo_sph_t & g, const geo_t & geo_h, const cplx_t & c,
       const bool ( & per )[ 3 ] );
     __host__ void _tail_setup
     ( device::base_t & dev, view_t & v, const par_t & par,
-      const geo_sph_t & g );
+      const geo_sph_t & g, const geo_t & geo_h );
     __host__ void _solve
     ( device::base_t & dev, const view_t & v, const par_t & par,
       const float_t & dt, solve_stat_t & out );

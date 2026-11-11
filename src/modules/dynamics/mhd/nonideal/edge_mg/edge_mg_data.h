@@ -46,6 +46,12 @@ struct eta_cc_t
 struct view_t
 {
     geo_t                 geo;
+    //  The HOST geo of the same block ( null when the caller
+    //  has none -- uniform blocks build the policy from
+    //  `geo` alone ).  The host half of the solver reads face
+    //  coordinates from it,  because `geo.xf` above is the
+    //  DEVICE table.
+    const geo_t *     p_geo_h { nullptr };
     dat_3d_t< float2_t >   bf;
     dat_3d_t< float_t  >    w;
     dat_3d_t< float_t  >    a;

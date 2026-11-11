@@ -183,8 +183,8 @@ __host__ bool driver_t::a_all_zero
 
 __host__ float_t driver_t::a_from_bf
 ( device::base_t & dev, const view_t & v, const cplx_t & c,
-  const geo_sph_t & g, const bool ( & per )[ 3 ],
-  const float_t & tol )
+  const geo_sph_t & g, const geo_t & geo_h,
+  const bool ( & per )[ 3 ], const float_t & tol )
 {
     read_arr( st.bf_h.size(  ), sizeof( float2_t ) );
     dev.cp( st.bf_h.data(  ), v.bf.dat, st.bf_h.size(  ) );
@@ -217,7 +217,7 @@ __host__ float_t driver_t::a_from_bf
     }
     std::vector< float2_t > r2
         ( std::size_t( c.n_edge ), 0. );
-    prod_rhs_m12( v.geo, v.geo.n_ceff, per,
+    prod_rhs_m12( geo_h, geo_h.n_ceff, per,
                   st.blk_h.data(  ), fb.data(  ),
                   r2.data(  ) );
     std::vector< float_t > rr
@@ -629,7 +629,7 @@ __host__ void driver_t::_blocks
 //  representation IN ( 4b ),  and the G-AGG invariant.
 __host__ void driver_t::_build
 ( device::base_t & dev, view_t & v, const par_t & par,
-  const geo_sph_t & g, const cplx_t & c,
+  const geo_sph_t & g, const geo_t & geo_h, const cplx_t & c,
   const bool ( & per )[ 3 ], const float_t & dt )
 {
     const idx_t n = v.geo.n_ceff;
@@ -658,8 +658,8 @@ __host__ void driver_t::_build
     check_hierarchy( dev, h, op, st.mf );
     //  The representation IN ( M1 a = M12 bf ) and the DEVICE
     //  TAIL.  Both need only the setup-time numbers.
-    _bridge_in( dev, v, par, g, c, per );
-    _tail_setup( dev, v, par, g );
+    _bridge_in( dev, v, par, g, geo_h, c, per );
+    _tail_setup( dev, v, par, g, geo_h );
     st.tail_ready = true;
     st.mf_ready   = true;
     return;
@@ -673,7 +673,7 @@ __host__ void driver_t::_build
 //  counts the bridged state twice.
 __host__ void driver_t::_bridge_in
 ( device::base_t & dev, const view_t & v, const par_t & par,
-  const geo_sph_t & g, const cplx_t & c,
+  const geo_sph_t & g, const geo_t & geo_h, const cplx_t & c,
   const bool ( & per )[ 3 ] )
 {
     if( par.ee_a_bridge == 0 || st.bridge_done )
@@ -685,7 +685,8 @@ __host__ void driver_t::_bridge_in
     if( a_all_zero( st.a_h ) )
     {
         const float_t bridge_res
-            = a_from_bf( dev, v, c, g, per,
+            = a_from_bf( dev, v, c, g, v.p_geo_h == nullptr
+                                   ? v.geo : * v.p_geo_h, per,
                          float_t( par.ee_tol ) );
         if( bridge_res > 10 * par.ee_tol )
         {
@@ -706,7 +707,7 @@ __host__ void driver_t::_bridge_in
 //  so the first step's increment is measured from it.
 __host__ void driver_t::_tail_setup
 ( device::base_t & dev, view_t & v, const par_t & par,
-  const geo_sph_t & g )
+  const geo_sph_t & g, const geo_t & geo_h )
 {
     const idx_t n = v.geo.n_ceff;
     const cplx_t & c = st.cx;
@@ -725,11 +726,11 @@ __host__ void driver_t::_tail_setup
                 = float_t( ar[ s_ ] );
         }
     }
-    wb_dev_setup( st.wb, dev, v.geo, c, st.far.data(  ), v.bf );
+    wb_dev_setup( st.wb, dev, geo_h, c, st.far.data(  ), v.bf );
     //  Mode 0's own table:  the cell -> edge CSR ( so the
     //  accumulation order is the host's ),  the cached d1 face
     //  rows and the wall-edge mask.
-    wb0_dev_setup( st.wb0, dev, v.geo, c, st.far.data(  ),
+    wb0_dev_setup( st.wb0, dev, geo_h, c, st.far.data(  ),
                    v.a, v.bf );
     if( par.ee_writeback == 1 )
     {
@@ -843,7 +844,19 @@ __host__ void driver_t::step
     tr_n_write = 0;
     tr_b_read  = 0;
     tr_b_write = 0;
-    const mesh::geo_t & geo = v.geo;
+    //  Host-side geometry:  the policy's tables are host
+    //  pointers,  so every host call ( face areas, pole flags,
+    //  the write-back tables ) must see the HOST geo -- the
+    //  device one is for the kernels only.
+    if( v.p_geo_h == nullptr && ! ( v.geo.is_uniform[ 0 ]
+                                 && v.geo.is_uniform[ 1 ] ) )
+    {
+        throw std::runtime_error
+        ( "edge_mg:  a stretched block needs the host geo in the view"
+          " ( view.p_geo_h );  the device copy carries device tables." );
+    }
+    const mesh::geo_t & geo = v.p_geo_h == nullptr
+                            ? v.geo : * v.p_geo_h;
     const idx_t n = geo.n_ceff;
     bool per[ 3 ];
     for( int a = 0; a < 3; ++ a )
@@ -852,11 +865,11 @@ __host__ void driver_t::step
                    || geo.phybnd_flag[ a ][ 1 ] );
     }
     geo_sph_t g;
-    if( ! geo_sph_from( geo, g ) )
+    if( ! geo_sph_from( geo, v.geo, g ) )
     {
         throw std::runtime_error
-        ( "edge_mg:  ee_solve needs a uniform ( r, theta ) spherical block"
-          " ( the cartesian policy has no mu parameterisation yet )." );
+        ( "edge_mg:  ee_solve needs a ( r, theta ) spherical block;"
+          " the cartesian policy has no mu parameterisation yet." );
     }
     cplx_t c;
     build_complex( c, geo, n, per );
@@ -872,7 +885,7 @@ __host__ void driver_t::step
     _blocks( dev, g, c, p_deta, p_xc );
     if( ! st.mf_ready )
     {
-        _build( dev, v, par, g, c, per, dt );
+        _build( dev, v, par, g, geo, c, per, dt );
     }
     _solve( dev, v, par, dt, out );
     _tail( dev, v, par, dt, out );
