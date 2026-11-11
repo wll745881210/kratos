@@ -112,35 +112,50 @@ __host__ __device__ inline void _inv3
 //      x     the physical point
 //      J     dx/dxi  ( already span-scaled by the policy )
 //      det   |det J|
-//  JiT J^{-1} ( phE uses it in the J^{-T} sense below )
-//  phF 2-form basis psi_f = J e_a h_f / det ( 6 )
-//  phE 1-form basis phi_e = J^{-T} h_e ( 12 )
-//  cuE the curl curl phi_e = J h_c / det ( 12 )
+//  s     the metric of the local triad,  s_a = | dx/dxi_a |
+//  phF 2-form basis psi_f = e_a s_a h_f / det ( 6 )
+//  phE 1-form basis phi_e = e_a h_e / s_a ( 12 )
+//  cuE the curl curl phi_e = e_b s_b h_cb / det + ... ( 12 )
+//
+//  ALL of them are components in the local ORTHONORMAL triad
+//  ( e_r, e_theta, e_phi ),  not in x:  the tensor the module
+//  hands in ( ni_eta_fill_k ) is built from the state's own
+//  B_r, B_theta, B_phi,  i.e. in the same triad,  so the two
+//  operands of  eta . curl  share ONE frame and no rotation
+//  appears anywhere in the operator.
 
 template< class geo_T >
 __host__ __device__ inline void basis_at
 ( const geo_T & g, const idx_t & i, const float2_t ( & xi )[ 3 ],
   float2_t ( & x )[ 3 ], float2_t ( & J )[ 3 ][ 3 ], float2_t & det,
-  float2_t ( & JiT )[ 3 ][ 3 ],
   float2_t ( & phF )[ 6 ][ 3 ], float2_t ( & phE )[ 12 ][ 3 ],
   float2_t ( & cuE )[ 12 ][ 3 ] )
 {
     g.map( i, xi, x, J, det );
-    _inv3( J, det, JiT );
-    //  --- face ( 2-form ) basis
+    //  J = R diag( s ) for every policy the solver has:  the
+    //  map is a product grid,  so its columns are orthogonal
+    //  and R = [ e_r | e_th | e_ph ] is the local orthonormal
+    //  triad.  The basis vectors are built IN THE TRIAD --  no
+    //  Cartesian round trip,  no rotation,  and the tensor the
+    //  module fills ( also triad components ) multiplies them
+    //  directly.  That is the whole reason `scale` exists.
+    float2_t s[ 3 ];
+    g.scale( i, xi, s );
+    //  --- face ( 2-form ) basis:  psi_f = e_a s_a val / det
     {
         int t( 0 );
         for( int a = 0; a < 3; ++ a )
         {
-            for( int s = 0; s < 2; ++ s )
+            for( int u = 0; u < 2; ++ u )
             {
                 const float2_t val
-                    = s ? xi[ a ]
+                    = u ? xi[ a ]
                         : ( float2_t( 1 ) - xi[ a ] );
                 for( int q = 0; q < 3; ++ q )
                 {
-                    phF[ t ][ q ] = J[ q ][ a ] * ( val / det );
+                    phF[ t ][ q ] = float2_t( 0 );
                 }
+                phF[ t ][ a ] = s[ a ] * ( val / det );
                 ++ t;
             }
         }
@@ -164,29 +179,20 @@ __host__ __device__ inline void basis_at
                         = sb ? float2_t( 1 ) : float2_t( -1 );
                     const float2_t dwl
                         = sl ? float2_t( 1 ) : float2_t( -1 );
-                    float2_t he[ 3 ] = { 0, 0, 0 };
-                    he[ a ] = fb * fl;
+                    //  phi_e = e_a h_e / s_a
                     for( int q = 0; q < 3; ++ q )
                     {
-                        float2_t s( 0 );
-                        for( int p = 0; p < 3; ++ p )
-                        {
-                            s += JiT[ p ][ q ] * he[ p ];
-                        }
-                        phE[ t ][ q ] = s;
+                        phE[ t ][ q ] = float2_t( 0 );
                     }
-                    float2_t hc[ 3 ] = { 0, 0, 0 };
-                    hc[ b ] =  dwl * fb;
-                    hc[ l ] = -dwb * fl;
+                    phE[ t ][ a ] = fb * fl / s[ a ];
+                    //  curl phi_e = e_b s_b dwl fb / det
+                    //              + e_l s_l ( -dwb fl ) / det
                     for( int q = 0; q < 3; ++ q )
                     {
-                        float2_t s( 0 );
-                        for( int p = 0; p < 3; ++ p )
-                        {
-                            s += J[ q ][ p ] * hc[ p ];
-                        }
-                        cuE[ t ][ q ] = s / det;
+                        cuE[ t ][ q ] = float2_t( 0 );
                     }
+                    cuE[ t ][ b ] =  s[ b ] * dwl * fb / det;
+                    cuE[ t ][ l ] = -s[ l ] * dwb * fl / det;
                     ++ t;
                 }
             }
@@ -207,9 +213,17 @@ __host__ __device__ inline void basis_at
 //  derives it from a neighbour stencil of the 6-component
 //  lattice,  so the storage stays 6 numbers a cell.
 //
-//  p_deta is 3 x 6: [a][q] = d eta_q / d x_a, with q in the
+//  eta,  and p_deta,  are expressed in the LOCAL TRIAD of the
+//  cell ( e_r, e_th, e_phi of the cell centre ),  the same triad
+//  the basis vectors are built in:  the six numbers are pure
+//  components,  and no Cartesian round trip is ever taken.  The
+//  module's tensor provider computes them in that triad
+//  ( ni_eta_tensor works on the triad components of B ).
+//
+//  p_deta is 3 x 6: [a][q] = d eta_q / d s_a, with q in the
 //  module's Voigt order (xx, yy, zz, xy, xz, yz) and a the
-//  CARTESIAN index.  p_deta == nullptr reproduces exactly the
+//  TRIAD index ( the derivative is with respect to ARC LENGTH
+//  along e_a ).  p_deta == nullptr reproduces exactly the
 //  constant-tensor path.
 
 template< class geo_T >
@@ -250,9 +264,9 @@ __host__ __device__ void assemble_cell
             {
                 float2_t xi[ 3 ] = { gq_x( qa ), gq_x( qb ),
                                      gq_x( qc ) };
-                float2_t x[ 3 ], J[ 3 ][ 3 ], det, JiT[ 3 ][ 3 ];
+                float2_t x[ 3 ], J[ 3 ][ 3 ], det;
                 float2_t phF[ 6 ][ 3 ], phE[ 12 ][ 3 ], cuE[ 12 ][ 3 ];
-                basis_at< geo_T >( g, i, xi, x, J, det, JiT,
+                basis_at< geo_T >( g, i, xi, x, J, det,
                                    phF, phE, cuE );
                 const float2_t wgt
                     = gq_w( qa ) * gq_w( qb ) * gq_w( qc ) * det;
@@ -264,9 +278,22 @@ __host__ __device__ void assemble_cell
                 }
                 if( p_deta != nullptr )
                 {
+                    //  The expansion is in the CELL-CENTRE
+                    //  triad:  p_deta is d eta_q / d s_a ( arc
+                    //  length along the triad axis a ) and the
+                    //  offset is s_a ( xi_a - 1/2 ).  Keeping it
+                    //  in the same triad as the basis functions
+                    //  is what makes the corrected tensor
+                    //  frame-consistent with the operator.
+                    const float2_t xc[ 3 ] = { float2_t( 0.5 ),
+                                               float2_t( 0.5 ),
+                                               float2_t( 0.5 ) };
+                    float2_t sc[ 3 ];
+                    g.scale( i, xc, sc );
                     for( int a = 0; a < 3; ++ a )
                     {
-                        const float2_t d = x[ a ] - p_xc[ a ];
+                        const float2_t d
+                            = sc[ a ] * ( xi[ a ] - float2_t( 0.5 ) );
                         for( int q = 0; q < 6; ++ q )
                         {
                             eq[ q ] += p_deta[ a * 6 + q ] * d;

@@ -126,10 +126,16 @@ __host__ float_t _d1_line
 //////////////////////////////////////////////////////////
 //  The HOST gradient of a whole block.
 //
-//  lat in : n_cell * 6, the per-cell tensor ( Voigt )
+//  lat in : n_cell * 6, the per-cell tensor in the Voigt order
+//      of the LOCAL TRIAD -- the same six numbers that a
+//      cell_blk_t carries and the assembly multiplies
 //      gr   out :  n_cell * 18,  gr[ ic * 18 + a * 6 + q ]
-//  = d eta_q / d x_a in CARTESIAN coordinates,
-//  i.e. exactly assemble_cell's p_deta layout.
+//  = d eta_q / d s_a,  the derivative with respect to ARC
+//  LENGTH along the local triad axis a,  i.e. exactly
+//  assemble_cell's p_deta layout.  No Cartesian frame and no
+//  er / et / ep chain rule:  the assembly expands in the same
+//  triad,  so dividing by the arc lengths is the whole
+//  conversion.
 //
 //  The cell centre used here is eta_centre -- so a provider
 //  that samples
@@ -151,11 +157,11 @@ __host__ void eta_grad_lat
 //  Output layout
 //  is assemble_cell's p_deta:  gr[ ic * 18 + a * 6 + q ].
 //
-//  This is NOT bit-identical to the host path: the device
-//  compiler may contract the rotation's sum with FMA. The two
-//  are therefore compared to a tolerance ( 1e-13 relative ),
-//  not bitwise -- the stencil weights themselves are the same
-//  expressions in the same order.
+//  The host and the device now evaluate the SAME expression
+//  ( the stencil, then a division by the arc length ), so the
+//  two are compared to a tolerance ( 1e-13 relative ) rather
+//  than bitwise only because the device may hold the quotient
+//  in double while the host truncates it to float_t.
 //  STATIC: a header-defined __global__ that two TUs include is
 //  emitted once per TU and nvlink refuses the second
 //  definition.

@@ -88,24 +88,13 @@ __host__ void eta_grad_lat
             }
         }
     }
-    //  ---- rotate to CARTESIAN at the cell centre
+    //  ---- divide by the triad arc lengths at the cell centre
     for( int k2 = 0; k2 < nph; ++ k2 )
     {
         for( int j = 0; j < nt; ++ j )
         {
-            const float_t th = float_t( eta_theta_centre( g,
-                j ) );
-            const float_t ph = float_t( eta_ph_centre( g, k2
-                ) );
-            const float_t st = std::sin( th ), ctt =
-                std::cos( th );
-            const float_t sp = std::sin( ph ), cp =
-                std::cos( ph );
-            const float_t er[ 3 ] = { st * cp, st * sp, ctt
-                };
-            const float_t et[ 3 ] = { ctt * cp, ctt * sp,
-                -st };
-            const float_t ep[ 3 ] = { -sp, cp, 0. };
+            const float_t st = std::sin( float_t(
+                eta_theta_centre( g, j ) ) );
             for( int i = 0; i < nr; ++ i )
             {
                 const float_t r  = float_t( eta_r_centre( g,
@@ -118,14 +107,15 @@ __host__ void eta_grad_lat
                 {
                     g0[ t ] = gr[ ic * 18 + t ];
                 }
+                //  d eta_q / d s_a -- the derivative with respect
+                //  to arc length along the LOCAL TRIAD axis a,  the
+                //  same quantity eta_grad_k writes on the device.
                 for( int a = 0; a < 3; ++ a )
                 {
                     for( int q = 0; q < 6; ++ q )
                     {
                         gr[ ic * 18 + a * 6 + q ]
-                            = er[ a ] * g0[      q ] / cs[ 0 ]
-                            + et[ a ] * g0[  6 + q ] / cs[ 1 ]
-                            + ep[ a ] * g0[ 12 + q ] / cs[ 2 ];
+                            = g0[ a * 6 + q ] / cs[ a ];
                     }
                 }
             }

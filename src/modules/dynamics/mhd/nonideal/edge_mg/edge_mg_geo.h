@@ -109,6 +109,21 @@ struct geo_cart_t
         return;
     };
 
+    //  The metric of the local orthonormal triad:  the arc
+    //  length per unit xi along each axis,  s_a = | dx/dxi_a |.
+    //  The assembly works in that triad ( see basis_at ),  so
+    //  these three numbers -- not the Jacobian -- are what it
+    //  needs,  and the rotation never has to be formed.
+    __host__ __device__ void scale
+    ( const idx_t &, const float2_t ( & )[ 3 ],
+      float2_t ( & s )[ 3 ] ) const
+    {
+        s[ 0 ] = dx[ 0 ];
+        s[ 1 ] = dx[ 1 ];
+        s[ 2 ] = dx[ 2 ];
+        return;
+    };
+
     //  A NODE ( unwrapped ) to a point: edge vectors are
     //  built from it, and on a periodic axis the node index
     //  n_a is a real, distinct coordinate,  so two nodes one
@@ -200,6 +215,33 @@ struct geo_sph_t
         J[ 2 ][ 2 ] =  float2_t( 0 );
         //  orthogonal columns,  right-handed for dtdxi > 0
         det = fabs( dr * dtdxi * r * r * st * dph );
+        return;
+    };
+
+    //  The metric of the local orthonormal triad:
+    //      s_r = dr/dxi_0,  s_th = r dtheta/dxi_1,
+    //      s_ph = r sin(theta) dphi/dxi_2 ,
+    //  i.e. the column norms of J.  Only the theta metric
+    //  needs the same mu -> theta inversion that map() does,
+    //  so this is not a second full coordinate evaluation;
+    //  keep the two in step.
+    __host__ __device__ void scale
+    ( const idx_t & i, const float2_t ( & xi )[ 3 ],
+      float2_t ( & s )[ 3 ] ) const
+    {
+        const float2_t r  = r0 + ( float2_t( i[ 0 ] ) + xi[ 0 ] ) * dr;
+        const float2_t ta = th0 + float2_t( i[ 1 ] ) * dth;
+        const float2_t ma = cos( ta );
+        const float2_t mb = cos( ta + dth );
+        const float2_t mu = ma + xi[ 1 ] * ( mb - ma );
+        const float2_t th = float2_t( 2 )
+            * asin( sqrt( __max1( float2_t( 0.5 )
+                                * ( float2_t( 1 ) - mu ),
+                                float2_t( 0 ) ) ) );
+        const float2_t st = sin( th );
+        s[ 0 ] = dr;
+        s[ 1 ] = r * ( ma - mb ) / __max1( st, float2_t( 1.e-30 ) );
+        s[ 2 ] = r * st * dph;
         return;
     };
 

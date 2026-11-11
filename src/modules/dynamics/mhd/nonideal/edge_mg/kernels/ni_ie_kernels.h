@@ -220,23 +220,18 @@ static __global__ void eta_grad_k
         }
         const float_t th = float_t( eta_theta_centre( g, j )
             );
-        const float_t ph = float_t( eta_ph_centre( g, k2 )
-            );
-        const float_t st = sin( th ), ctt = cos( th );
-        const float_t sp = sin( ph ), cp = cos( ph );
-        const float_t er[ 3 ] = { st * cp, st * sp, ctt };
-        const float_t et[ 3 ] = { ctt * cp, ctt * sp, -st };
-        const float_t ep[ 3 ] = { -sp, cp, 0. };
         const float_t r  = float_t( eta_r_centre( g, i ) );
-        const float_t cs[ 3 ] = { 1., r, r * st };
+        const float_t cs[ 3 ] = { 1., r, r * sin( th ) };
+        //  d eta_q / d s_a -- the derivative with respect to arc
+        //  length along the LOCAL TRIAD axis a.  The assembly
+        //  expands in the same triad,  so no Cartesian frame and
+        //  no er / et / ep chain rule appears here any more.
         for( int a = 0; a < 3; ++ a )
         {
             for( int q = 0; q < 6; ++ q )
             {
                 p_gr[ ic * 18 + a * 6 + q ]
-                    = float2_t(  er[ a ] * g0[      q ] / cs[ 0 ]
-                               + et[ a ] * g0[  6 + q ] / cs[ 1 ]
-                               + ep[ a ] * g0[ 12 + q ] / cs[ 2 ] );
+                    = float2_t( g0[ a * 6 + q ] / cs[ a ] );
             }
         }
     }

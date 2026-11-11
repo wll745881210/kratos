@@ -44,6 +44,18 @@
 //      { xx, yy, zz, xy, xz, yz }
 //  which is what edge_mg::assemble_cell / cell_blk_t
 //  expect.
+//
+//  FRAME.  The six numbers are the components in the LOCAL
+//  SPHERICAL TRIAD ( e_r, e_th, e_phi at the point B was taken
+//  from ),  NOT Cartesian components.  That is the frame every
+//  consumer of the tensor in this module uses -- the explicit
+//  and STS kernels contract it with triad current components,
+//  and edge_mg::assemble_cell expands its basis in the same
+//  triad ( see its p_deta note ).  The Cartesian frame appears
+//  in this module only inside the exact reference of the gates.
+//  ( Until 2026-11-11 the edge-MG leg read these numbers as
+//    Cartesian,  which silently rotated an anisotropic tensor
+//    by O(1):  every isotropic test was blind to it. )
 //  On return bh holds the UNIT direction ( or zero, in the
 //  ambient branch ), so a caller that also needs b does not
 //  normalise twice.
