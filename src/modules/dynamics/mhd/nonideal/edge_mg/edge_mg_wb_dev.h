@@ -335,12 +335,9 @@ struct wb0_dev_t
     std::vector< signed char  >  ewall;   // ne    bc mask
     std::vector< int          >  aslot;   // ne    a slot
     std::vector< float_t      >  triad;   // nc*9  cell-centre triad
-    //  mode 1's constitutive EMF:  the cell -> edge map and
-    //  the ASSEMBLED M1 row sums ( the lumped edge mass that
-    //  turns `M12^T q` into the edge 1-form E )
+    //  mode 1's constitutive EMF:  the cell -> edge map the
+    //  RHS `M12^T q` is scattered through
     std::vector< int          >     ge;   // nc*12 global edges
-    std::vector< float_t      >   lump;   // ne    row sum of M1
-    bool                    has_lump;   // lump was actually filled
     //  the device tables
     int         * p_cf;
     float_t     * p_ar6;
@@ -355,11 +352,9 @@ struct wb0_dev_t
     int         * p_aslot;
     float_t     * p_triad;
     int         * p_ge;
-    float_t     * p_lump;
     //  per-step scratch ( allocated once,  reused )
     float_t     * p_ej;
     float_t     * p_ee;
-    float_t     * p_er;    // ne  scratch:  M12^T q
     float_t     * p_eemf;  // ne  scratch:  the EMF
 
     __host__ wb0_dev_t(  );
@@ -436,8 +431,7 @@ template< class geo_T >
 __host__ void wb0_build
 ( wb0_dev_t & w, const geo_T & g, const cplx_t & c,
   const float_t * far_host, const dat_3d_t< float_t > & a,
-  const dat_3d_t< float2_t > & bf,
-  const cell_blk_t * blk_host = nullptr )
+  const dat_3d_t< float2_t > & bf )
 {
     if( far_host == nullptr )
     {
@@ -548,8 +542,6 @@ __host__ void wb0_build
     //  ---- the CSR cell list of every edge,  ascending in
     //  the cell index ( the host's accumulation order )
     w.ge.assign( std::size_t( nc ) * 12, - 1 );
-    w.lump.assign( std::size_t( ne ), float_t( 0 ) );
-    w.has_lump = ( blk_host != nullptr );
     std::vector< int > cnt( std::size_t( ne ) + 1, 0 );
     for( int ic = 0; ic < nc; ++ ic )
     {
@@ -594,47 +586,6 @@ __host__ void wb0_build
             const int e = ge[ q ];
             w.ecell[ std::size_t( cur[ std::size_t( e ) ] ) ] = ic;
             ++ cur[ std::size_t( e ) ];
-        }
-    }
-    //  ---- the lumped edge mass:  the row sum of the
-    //  ASSEMBLED M1.  `phi_e` is normalized to UNIT LINE
-    //  INTEGRAL along its own edge (`phi_e = e_a h_e / s_a`),
-    //  so the row sum reproduces the exact line integral of a
-    //  CONSTANT field ( verified:  rel err 3e-16;  the diagonal
-    //  lumping is 2.25x off ).  For a SMOOTH field the row-sum
-    //  lumping is only FIRST order in h ( probe
-    //  ppdwork/audit/lump2.py:  h 0.2 -> 0.0125 gives
-    //  8.3e-2 -> 5.4e-3 ),  while the consistent M1 solve is
-    //  O( h^2 ) or better ( 6.4e-4 -> 1.6e-7 ).  So this route
-    //  buys the cheap write-back at the price of a first-order
-    //  EMF;  a consistent solve ( a few CG sweeps with the
-    //  per-cell `m1` blocks as preconditioner ) is the upgrade
-    //  path.  div B is unaffected:  the incidence channel makes
-    //  it exact for ANY E.
-    //  `blk_host` is only needed for MODE 1's constitutive EMF
-    //  ( the lumped M1 row sums ).  Mode 0 -- and every gate that
-    //  exercises the write-back kernels in isolation -- passes
-    //  nothing here,  so the lump stays zero and only
-    //  `ni_ie_writeback1_dev` insists on it.
-    if( blk_host != nullptr )
-    {
-        for( int ic = 0; ic < nc; ++ ic )
-        {
-            const float_t * m1 = blk_host[ ic ].m1;
-            for( int q = 0; q < 12; ++ q )
-            {
-                const int e = w.ge[ std::size_t( ic ) * 12 + q ];
-                if( e < 0 )
-                {
-                    continue;
-                }
-                float_t s( 0 );
-                for( int q2 = 0; q2 < 12; ++ q2 )
-                {
-                    s += m1[ q * 12 + q2 ];
-                }
-                w.lump[ std::size_t( e ) ] += s;
-            }
         }
     }
     //  ---- the edge vector and the a-array slot,  per edge
@@ -725,8 +676,7 @@ __host__ void wb0_dev_setup
 ( wb0_dev_t & w, device::base_t & dev,
   const mesh::geo_t & geo, const cplx_t & c,
   const float_t * far_host, const dat_3d_t< float_t > & a,
-  const dat_3d_t< float2_t > & bf,
-  const cell_blk_t * blk_host = nullptr );
+  const dat_3d_t< float2_t > & bf );
 
 ////////////////////////////////////////////////////////////
 //  pass 1 -- eta ( curl B / A ) per cell.
@@ -770,27 +720,38 @@ __host__ void ni_ie_writeback0_dev
   const int & n_th_lim );
 
 ////////////////////////////////////////////////////////////
-//  The mode-1 launcher.
+//  The mode-1 pieces:  the constitutive EMF
 //
-//      ni_ie_writeback1_dev( dev, w, w0, p_blk, bf, a,
-//                            p_lat, dt, bc_edge, n_th_lim );
+//      M1 E = M12^T ( eta J flux )
 //
-//  Three launches,  one barrier:  the constitutive EMF
-//
-//      E = ( lump M1 )^{-1} M12^T ( eta J flux )
-//
-//  followed by the SAME incidence update as mode 0
+//  is solved in the SAME mass-matrix metric the implicit solve
+//  uses ( the multigrid's V-cycle at dt = 0 ),  and only then
+//  does the SAME incidence update as mode 0 run
 //  (`wb0_face_k`).  The increment is a discrete curl,  so
 //  `d2 d1 = 0` makes it divergence-free for ANY eta -- the
 //  Hodge star stays in the constitutive law ( flux -> 1-form )
 //  and never touches the CT state directly.
+//
+//  Split into three entry points on purpose:  the mass solve in
+//  the middle is the caller's ( it owns the multigrid,  its
+//  vectors and its tolerance ),  so this header owns only the
+//  RHS assembly,  the uncompacting and the face update.
 ////////////////////////////////////////////////////////////
 
-__host__ void ni_ie_writeback1_dev
-( device::base_t & dev, const wb_dev_t & w,
-  const wb0_dev_t & w0, const cell_blk_t * p_blk,
-  dat_3d_t< float2_t > & bf, const dat_3d_t< float_t > & a,
-  const float2_t * p_lat, const float_t & dt,
-  const int & bc_edge, const int & n_th_lim );
+__host__ void ni_ie_emf_rhs_dev
+( device::base_t & dev, const wb0_dev_t & w0,
+  const cell_blk_t * p_blk, const int * p_keep, const int * p_comp,
+  const dat_3d_t< float_t > & a, const float2_t * p_lat,
+  float_t * p_r, const int & n_th_lim );
+
+__host__ void ni_ie_emf_pack_dev
+( device::base_t & dev, const wb0_dev_t & w0,
+  const int * p_keep, const int * p_comp, const int & bc_edge,
+  const float_t * p_x, float_t * p_eemf, const int & n_th_lim );
+
+__host__ void ni_ie_face_inc_dev
+( device::base_t & dev, const wb_dev_t & w, const wb0_dev_t & w0,
+  dat_3d_t< float2_t > & bf, const float_t * p_e, const float_t & dt,
+  const int & n_th_lim );
 
 };                              // namespace mhd_ee::ni::edge_mg

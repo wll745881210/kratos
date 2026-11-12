@@ -73,6 +73,11 @@ struct step_state_t
     //  edge_mg_mf.h ).
     mf_t                     mf;
     bool                mf_ready { false };
+    //  the mode-1 constitutive EMF solves M1 E = M12^T q,  a
+    //  CONSTANT operator,  so it keeps its own hierarchy:  built
+    //  and refilled once,  then solved with no per-step refill.
+    mf_t                  mf_m1;
+    bool              mf_m1_ready { false };
     //  the device tail:  the representation bridge and the face
     //  write-back run on the arrays the step already owns,  so
     //  a step copies no per-cell or per-face array at all.

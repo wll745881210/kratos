@@ -81,12 +81,12 @@ struct solve_stat_t
     int       n_red  { 0 };  // scalar dot products
     int       n_comm { 0 };  // batch readbacks on device
     float_t     res   { 0. };
-    //  The tail's representation ( M2 ) solve is reported
+    //  The tail's constitutive ( EMF ) solve is reported
     //  separately:  it is a post-processing projection,  not
     //  part of the linear solve,  and its iteration count must
     //  not be charged to the convergence test.
-    int      rep_it  { 0 };
-    float_t rep_res  { 0. };
+    int      emf_it  { 0 };
+    float_t emf_res  { 0. };
 };
 
 };  // namespace mhd_ee::ni::edge_mg

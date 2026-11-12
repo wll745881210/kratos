@@ -448,6 +448,11 @@ __host__ void driver_t::release( device::base_t & dev )
         st.mf.free(  );
         st.mf_ready = false;
     }
+    if( st.mf_m1_ready )
+    {
+        st.mf_m1.free(  );
+        st.mf_m1_ready = false;
+    }
     if( st.tail_ready )
     {
         rep_dev_free( dev, st.rep_dev );
@@ -656,6 +661,17 @@ __host__ void driver_t::_build
     op_build( h, st.blk_h.data(  ), dt, op );
     st.M1 = op[ 0 ].M1;
     check_hierarchy( dev, h, op, st.mf );
+    //  The constitutive EMF's hierarchy:  the SAME topology and
+    //  the same level numbering,  but refilled with dt = 0,  so
+    //  its operator is exactly M1.  M1 does not change between
+    //  steps,  so this is the only refill it ever needs.
+    st.mf_m1.n_smooth    = par.ee_n_smooth;
+    st.mf_m1.coarse_iter = par.ee_coarse_iter;
+    st.mf_m1.coarse_tol  = par.ee_coarse_tol;
+    st.mf_m1.build( dev, h, 256 );
+    st.mf_m1.refill( ( const cell_blk_t * ) st.p_blk,
+                     float_t( 0. ) );
+    st.mf_m1_ready = true;
     //  The representation IN ( M1 a = M12 bf ) and the DEVICE
     //  TAIL.  Both need only the setup-time numbers.
     _bridge_in( dev, v, par, g, geo_h, c, per );
@@ -732,7 +748,7 @@ __host__ void driver_t::_tail_setup
     //  accumulation order is the host's ),  the cached d1 face
     //  rows and the wall-edge mask.
     wb0_dev_setup( st.wb0, dev, geo_h, c, st.far.data(  ),
-                   v.a, v.bf, st.blk_h.data(  ) );
+                   v.a, v.bf );
     //  Mode 1 no longer caches a representation:  the write-back
     //  forms its EMF from the edge state ( the constitutive
     //  projection ),  so there is no M2 solve per step and no
@@ -775,13 +791,14 @@ __host__ void driver_t::_tail
 ( device::base_t & dev, view_t & v, const par_t & par,
   const float_t & dt, solve_stat_t & out )
 {
-    int     r_it( 0 );
-    float_t r_res( 0. );
+    int     e_it( 0 );
+    float_t e_res( 0. );
     if( par.ee_writeback == 1 )
     {
-        //  Mode 1:  the edge state's constitutive EMF
+        //  Mode 1:  the edge state's constitutive EMF,  solved in
+        //  the SAME mass-matrix metric the implicit solve uses
         //
-        //      E = ( lump M1 )^{-1} M12^T ( eta J flux )
+        //      M1 E = M12^T ( eta J flux )
         //
         //  followed by the incidence update  bf += -dt d1( E ).
         //  The increment is a discrete curl,  so `d2 d1 = 0`
@@ -793,11 +810,39 @@ __host__ void driver_t::_tail
         //  projection and does not commute with d,  so that
         //  route injected div B at every diffusion increment
         //  ( the poloidal-field disk case,  2.7e-2 ).
+        //
+        //  The EMF solve reuses this step's multigrid:  refill
+        //  with dt = 0 makes the operator exactly M1,  so the
+        //  constitutive projection is consistent to O( h^2 )
+        //  instead of the row-sum lumping's first order.
         st.mf.expand( v.a, st.mf.lv[ 0 ].p_x, nullptr );
-        ni_ie_writeback1_dev
-            ( dev, st.wb, st.wb0, ( const cell_blk_t * ) st.p_blk,
-              v.bf, v.a, ( const float2_t * ) st.p_lat,
-              dt, par.bc_edge, 256 );
+        dev.f_mset
+            ( st.mf_m1.lv[ 0 ].p_b, 0,
+              sizeof( float_t )
+              * std::size_t( st.mf_m1.lv[ 0 ].n_compact ), nullptr );
+        ni_ie_emf_rhs_dev
+            ( dev, st.wb0, ( const cell_blk_t * ) st.p_blk,
+              ( const int * ) st.mf_m1.lv[ 0 ].p_keep,
+              ( const int * ) st.mf_m1.lv[ 0 ].p_comp,
+              v.a, ( const float2_t * ) st.p_lat,
+              st.mf_m1.lv[ 0 ].p_b, 256 );
+        //  WARM START:  the constitutive EMF changes by a few
+        //  per cent per step,  so the previous step's solution
+        //  is a good initial guess and costs one iteration or
+        //  two instead of five.
+        const auto es = st.mf_m1.solve
+            ( st.mf_m1.lv[ 0 ].p_x, st.mf_m1.lv[ 0 ].p_b,
+              float_t( par.ee_emf_tol ), par.ee_iter, true );
+        e_it  = es.it;
+        e_res = es.res;
+        ni_ie_emf_pack_dev
+            ( dev, st.wb0,
+              ( const int * ) st.mf_m1.lv[ 0 ].p_keep,
+              ( const int * ) st.mf_m1.lv[ 0 ].p_comp,
+              par.bc_edge, st.mf_m1.lv[ 0 ].p_x,
+              st.wb0.p_eemf, 256 );
+        ni_ie_face_inc_dev
+            ( dev, st.wb, st.wb0, v.bf, st.wb0.p_eemf, dt, 256 );
     }
     else
     {
@@ -818,8 +863,8 @@ __host__ void driver_t::_tail
     //  into a "did not converge" abort whenever the M2 solve
     //  reached its round-off floor above the requested
     //  tolerance ( the AD / strong-field disk case ).
-    out.rep_it  = r_it;
-    out.rep_res = r_res;
+    out.emf_it  = e_it;
+    out.emf_res = e_res;
     return;
 };
 
@@ -886,10 +931,10 @@ __host__ void driver_t::step
     {
         std::printf
             ( "EE1 m=5 it=%d n_red=%d n_comm=%d res=%.3e"
-              "  rep it=%d res=%.3e"
+              "  emf it=%d res=%.3e"
               "  ( ne %d,  nc %d )\n",
               std::min( out.it, par.ee_iter ), out.n_red,
-              out.n_comm, out.res, out.rep_it, out.rep_res,
+              out.n_comm, out.res, out.emf_it, out.emf_res,
               st.n_edge, st.n_cell );
     }
     tr_on = false;

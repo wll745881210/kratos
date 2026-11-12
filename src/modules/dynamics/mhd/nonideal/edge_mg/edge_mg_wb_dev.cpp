@@ -295,11 +295,8 @@ __host__ wb0_dev_t::wb0_dev_t(  )
     p_aslot   = nullptr;
     p_triad   = nullptr;
     p_ge      = nullptr;
-    p_lump    = nullptr;
-    has_lump  = false;
     p_ej      = nullptr;
     p_ee      = nullptr;
-    p_er      = nullptr;
     p_eemf    = nullptr;
 };
 
@@ -346,13 +343,9 @@ __host__ void wb0_upload( wb0_dev_t & w, device::base_t & dev )
         ( w.triad.size(  ) * sizeof( float_t ) );
     w.p_ge    = ( int *         ) alloc
         ( w.ge.size(  ) * sizeof( int ) );
-    w.p_lump  = ( float_t *     ) alloc
-        ( w.lump.size(  ) * sizeof( float_t ) );
     w.p_ej    = ( float_t *     ) alloc
         ( std::size_t( w.n_cell ) * 3 * sizeof( float_t ) );
     w.p_ee    = ( float_t *     ) alloc
-        ( std::size_t( w.n_edge ) * sizeof( float_t ) );
-    w.p_er    = ( float_t *     ) alloc
         ( std::size_t( w.n_edge ) * sizeof( float_t ) );
     w.p_eemf  = ( float_t *     ) alloc
         ( std::size_t( w.n_edge ) * sizeof( float_t ) );
@@ -369,7 +362,6 @@ __host__ void wb0_upload( wb0_dev_t & w, device::base_t & dev )
     dev.cp( w.p_aslot, w.aslot.data(  ), w.aslot.size(  ) );
     dev.cp( w.p_triad, w.triad.data(  ), w.triad.size(  ) );
     dev.cp( w.p_ge,    w.ge.data(  ),    w.ge.size(  ) );
-    dev.cp( w.p_lump,  w.lump.data(  ),  w.lump.size(  ) );
     dev.sync_all_streams(  );
     return;
 };
@@ -382,9 +374,9 @@ __host__ void wb0_dev_free( device::base_t & dev, wb0_dev_t & w )
                       ( void ** ) & w.p_eptr, ( void ** ) & w.p_ecell,
                       ( void ** ) & w.p_edl, ( void ** ) & w.p_ewall,
                       ( void ** ) & w.p_aslot, ( void ** ) & w.p_triad,
+                      ( void ** ) & w.p_ge,
                       ( void ** ) & w.p_ej,
                       ( void ** ) & w.p_ee,
-                      ( void ** ) & w.p_er,
                       ( void ** ) & w.p_eemf } )
     {
         if( * p != nullptr )
@@ -400,8 +392,7 @@ __host__ void wb0_dev_setup
 ( wb0_dev_t & w, device::base_t & dev,
   const mesh::geo_t & geo, const cplx_t & c,
   const float_t * far_host, const dat_3d_t< float_t > & a,
-  const dat_3d_t< float2_t > & bf,
-  const cell_blk_t * blk_host )
+  const dat_3d_t< float2_t > & bf )
 {
     if( c.n != geo.n_ceff )
     {
@@ -417,7 +408,7 @@ __host__ void wb0_dev_setup
             throw std::runtime_error
                 ( "wb0_dev_setup:  cartesian policy." );
         }
-        wb0_build( w, g, c, far_host, a, bf, blk_host );
+        wb0_build( w, g, c, far_host, a, bf );
     }
     else if( geo.geo_type == mesh::geo_t::spherical )
     {
@@ -427,7 +418,7 @@ __host__ void wb0_dev_setup
             throw std::runtime_error
                 ( "wb0_dev_setup:  spherical policy." );
         }
-        wb0_build( w, g, c, far_host, a, bf, blk_host );
+        wb0_build( w, g, c, far_host, a, bf );
     }
     else
     {
@@ -529,34 +520,33 @@ __host__ void ni_ie_writeback0_dev
     return;
 };
 
-__host__ void ni_ie_writeback1_dev
-( device::base_t & dev, const wb_dev_t & w,
-  const wb0_dev_t & w0, const cell_blk_t * p_blk,
-  dat_3d_t< float2_t > & bf, const dat_3d_t< float_t > & a,
-  const float2_t * p_lat, const float_t & dt,
-  const int & bc_edge, const int & n_th_lim )
+__host__ void ni_ie_emf_rhs_dev
+( device::base_t & dev, const wb0_dev_t & w0,
+  const cell_blk_t * p_blk, const int * p_keep, const int * p_comp,
+  const dat_3d_t< float_t > & a, const float2_t * p_lat,
+  float_t * p_r, const int & n_th_lim )
 {
-    if( ! w.ok(  ) || ! w0.ok(  ) )
+    if( ! w0.ok(  ) || p_r == nullptr )
     {
         return;
     }
     if( p_lat == nullptr || p_blk == nullptr )
     {
         throw std::runtime_error
-            ( "ni_ie_writeback1_dev:  p_lat / p_blk is null." );
+            ( "ni_ie_emf_rhs_dev:  p_lat / p_blk is null." );
     }
-    if( ! w0.has_lump )
+    if( p_keep == nullptr || p_comp == nullptr )
     {
         throw std::runtime_error
-            ( "ni_ie_writeback1_dev:  the lumped M1 was not built;"
-              " pass the assembled cell blocks to wb0_dev_setup." );
+            ( "ni_ie_emf_rhs_dev:  the mass factorisation's"
+              " keep / comp maps are null -- build the"
+              " multigrid first." );
     }
-    if( int( bf.n_ctot ) != w0.bf_n_ctot
-     || int( a.n_ctot ) != w0.a_n_ctot )
+    if( int( a.n_ctot ) != w0.a_n_ctot )
     {
         throw std::runtime_error
-            ( "ni_ie_writeback1_dev:  the bf / a lattice"
-              " changed;  rebuild the table." );
+            ( "ni_ie_emf_rhs_dev:  the a lattice changed;"
+              " rebuild the table." );
     }
     int t = n_th_lim;
     if( t > 1024 )
@@ -567,65 +557,112 @@ __host__ void ni_ie_writeback1_dev
     {
         t = 1;
     }
-    //  ---- pass 1:  M12^T ( eta J flux ),  summed over the
-    //  cells that hold each edge
-    dev.f_mset( w0.p_er, 0,
-                sizeof( float_t ) * std::size_t( w0.n_edge ),
-                nullptr );
+    int tt = t;
+    if( tt > w0.n_cell )
     {
-        int tt = t;
-        if( tt > w0.n_cell )
-        {
-            tt = w0.n_cell;
-        }
-        const int nb = ( w0.n_cell + tt - 1 ) / tt;
-        dev.launch
-        ( wb1_cell_k, dim3( nb ), dim3( tt ), 0, nullptr,
-          w0.n_cell, p_blk,
-          ( const float_t * ) w0.p_ar6,
-          ( const int * ) w0.p_cf,
-          ( const signed char * ) w0.p_fdg,
-          ( const signed char * ) w0.p_fsg,
-          ( const signed char * ) w0.p_fnz,
-          ( const int * ) w0.p_fed,
-          ( const int * ) w0.p_aslot,
-          ( const float_t * ) a.dat,
-          ( const float2_t * ) p_lat,
-          ( const int * ) w0.p_ge,
-          ( float_t * ) w0.p_er );
+        tt = w0.n_cell;
     }
-    //  ---- pass 2:  divide by the lumped M1 ( the constitutive
-    //  star )  and apply the same wall mask mode 0 uses
+    const int nb = ( w0.n_cell + tt - 1 ) / tt;
+    dev.launch
+    ( wb1_cell_k, dim3( nb ), dim3( tt ), 0, nullptr,
+      w0.n_cell, p_blk,
+      ( const float_t * ) w0.p_ar6,
+      ( const int * ) w0.p_cf,
+      ( const signed char * ) w0.p_fdg,
+      ( const signed char * ) w0.p_fsg,
+      ( const signed char * ) w0.p_fnz,
+      ( const int * ) w0.p_fed,
+      ( const int * ) w0.p_aslot,
+      ( const float_t * ) a.dat,
+      ( const float2_t * ) p_lat,
+      ( const int * ) w0.p_ge,
+      p_keep, p_comp,
+      ( float_t * ) p_r );
+    dev.sync_all_streams(  );
+    return;
+};
+
+__host__ void ni_ie_emf_pack_dev
+( device::base_t & dev, const wb0_dev_t & w0,
+  const int * p_keep, const int * p_comp, const int & bc_edge,
+  const float_t * p_x, float_t * p_eemf, const int & n_th_lim )
+{
+    if( ! w0.ok(  ) || p_x == nullptr || p_eemf == nullptr )
     {
-        int tt = t;
-        if( tt > w0.n_edge )
-        {
-            tt = w0.n_edge;
-        }
-        const int nb = ( w0.n_edge + tt - 1 ) / tt;
-        dev.launch
-        ( wb1_scale_k, dim3( nb ), dim3( tt ), 0, nullptr,
-          w0.n_edge, ( const float_t * ) w0.p_lump,
-          ( const signed char * ) w0.p_ewall, bc_edge,
-          ( const float_t * ) w0.p_er,
-          ( float_t * ) w0.p_eemf );
+        return;
     }
-    //  ---- pass 3:  the incidence update  bf += -dt d1( E )
+    if( p_keep == nullptr || p_comp == nullptr )
     {
-        int tt = t;
-        if( tt > w0.n_face )
-        {
-            tt = w0.n_face;
-        }
-        const int nb = ( w0.n_face + tt - 1 ) / tt;
-        dev.launch
-        ( wb0_face_k, dim3( nb ), dim3( tt ), 0, nullptr,
-          w0.n_face, ( const wb_face_t * ) w.p_face,
-          ( const int * ) w0.p_fed,
-          ( const signed char * ) w0.p_fsg,
-          ( const signed char * ) w0.p_fnz,
-          ( const float_t * ) w0.p_eemf, dt, bf.dat );
+        throw std::runtime_error
+            ( "ni_ie_emf_pack_dev:  the mass factorisation's"
+              " keep / comp maps are null." );
     }
+    int t = n_th_lim;
+    if( t > 1024 )
+    {
+        t = 1024;
+    }
+    if( t < 1 )
+    {
+        t = 1;
+    }
+    int tt = t;
+    if( tt > w0.n_edge )
+    {
+        tt = w0.n_edge;
+    }
+    const int nb = ( w0.n_edge + tt - 1 ) / tt;
+    dev.launch
+    ( wb1_pack_k, dim3( nb ), dim3( tt ), 0, nullptr,
+      w0.n_edge, p_keep, p_comp,
+      ( const signed char * ) w0.p_ewall, bc_edge,
+      p_x, p_eemf );
+    dev.sync_all_streams(  );
+    return;
+};
+
+__host__ void ni_ie_face_inc_dev
+( device::base_t & dev, const wb_dev_t & w, const wb0_dev_t & w0,
+  dat_3d_t< float2_t > & bf, const float_t * p_e, const float_t & dt,
+  const int & n_th_lim )
+{
+    if( ! w.ok(  ) || ! w0.ok(  ) )
+    {
+        return;
+    }
+    if( p_e == nullptr )
+    {
+        throw std::runtime_error
+            ( "ni_ie_face_inc_dev:  the EMF array is null." );
+    }
+    if( int( bf.n_ctot ) != w0.bf_n_ctot )
+    {
+        throw std::runtime_error
+            ( "ni_ie_face_inc_dev:  the bf lattice changed;"
+              " rebuild the table." );
+    }
+    int t = n_th_lim;
+    if( t > 1024 )
+    {
+        t = 1024;
+    }
+    if( t < 1 )
+    {
+        t = 1;
+    }
+    int tt = t;
+    if( tt > w0.n_face )
+    {
+        tt = w0.n_face;
+    }
+    const int nb = ( w0.n_face + tt - 1 ) / tt;
+    dev.launch
+    ( wb0_face_k, dim3( nb ), dim3( tt ), 0, nullptr,
+      w0.n_face, ( const wb_face_t * ) w.p_face,
+      ( const int * ) w0.p_fed,
+      ( const signed char * ) w0.p_fsg,
+      ( const signed char * ) w0.p_fnz,
+      p_e, dt, bf.dat );
     dev.sync_all_streams(  );
     return;
 };

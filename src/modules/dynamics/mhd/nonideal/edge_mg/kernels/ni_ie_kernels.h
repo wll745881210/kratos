@@ -313,7 +313,8 @@ static __global__ void wb1_cell_k
   const signed char * p_fnz, const int * p_fed,
   const int * p_aslot, const float_t * p_a,
   const float2_t * p_lat, const int * p_ge,
-  float_t * p_er )
+  const int * p_keep, const int * p_comp,
+  float_t * p_r )
 {
     const int ic = int( blockIdx.x * blockDim.x + threadIdx.x );
     if( ic >= n_cell )
@@ -362,8 +363,10 @@ static __global__ void wb1_cell_k
                            : s / 2 == 1 ? v1 : v2 );
         q[ s ] = float_t( p_ar6[ ic * 6 + s ] ) * float_t( va );
     }
-    //  the cell's 12 edges of M12^T q,  scattered to the
-    //  assembled edge array ( the glue is summed in wb1_scale_k )
+    //  the cell's 12 edges of M12^T q,  scattered into the
+    //  COMPACT mass-matrix vector ( `p_comp` folds the dropped
+    //  edges out,  `p_keep` zeroes the ones that are kept in
+    //  the factorisation but carry no degree of freedom ).
     const cell_blk_t & b = p_blk[ ic ];
     const int * ge = p_ge + ic * 12;
     for( int el = 0; el < 12; ++ el )
@@ -373,31 +376,38 @@ static __global__ void wb1_cell_k
         {
             continue;
         }
+        const int k = p_comp[ e_g ];
+        if( k < 0 || p_keep[ e_g ] == 0 )
+        {
+            continue;
+        }
         float_t t( 0 );
         for( int s = 0; s < 6; ++ s )
         {
             t += float_t( b.m12[ el * 6 + s ] ) * q[ s ];
         }
-        atomicAdd( & p_er[ e_g ], t );
+        atomicAdd( & p_r[ k ], t );
     }
     return;
 };
 
-static __global__ void wb1_scale_k
-( const int n_edge, const float_t * p_lump,
+static __global__ void wb1_pack_k
+( const int n_edge, const int * p_keep, const int * p_comp,
   const signed char * p_ewall, const int bc_edge,
-  const float_t * p_er, float_t * p_eemf )
+  const float_t * p_x, float_t * p_eemf )
 {
     const int e = int( blockIdx.x * blockDim.x + threadIdx.x );
     if( e >= n_edge )
     {
         return;
     }
+    //  uncompact:  the mass solve works on the factorisation's
+    //  compact vector,  the face update walks `cplx_t` edges
     float_t ee( 0 );
-    const float_t lu = p_lump[ e ];
-    if( lu > float_t( 0 ) )
+    const int k = p_comp[ e ];
+    if( k >= 0 && p_keep[ e ] != 0 )
     {
-        ee = p_er[ e ] / lu;
+        ee = p_x[ k ];
     }
     if( bc_edge == 1 && p_ewall[ e ] != 0 )
     {

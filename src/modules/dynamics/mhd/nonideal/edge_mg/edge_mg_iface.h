@@ -64,17 +64,22 @@ struct par_t
     //  the CT face areas.
     int  ee_a_bridge;
     float_t    ee_tol;   // relative residual target
-    //  ee_rep_tol:  relative residual target of the per-step
-    //  representation ( M2 ) solve in the write-back tail.
-    //  It is NOT the implicit solve's tolerance:  the rep is a
-    //  post-processing projection,  its error enters the flux
-    //  increment only,  and the M2 system's attainable
-    //  accuracy is ~1e-9 on a stretched spherical block --
-    //  asking it for ee_tol = 1e-12 stalls the CG on its
-    //  round-off floor until the iteration cap.  Default
-    //  1e-8:  4-5 orders below the per-step increment's own
-    //  size,  and still reachable.
-    float_t    ee_rep_tol;
+    //  ee_emf_tol:  relative residual target of the per-step
+    //  constitutive EMF solve  M1 E = M12^T ( eta J flux )  in
+    //  the write-back tail.  It is NOT the implicit solve's
+    //  tolerance:  E is a post-processing projection,  its
+    //  error enters the flux increment only,  and a mass-matrix
+    //  system's attainable accuracy is limited by the V-cycle's
+    //  smoothing -- asking for ee_tol = 1e-12 stalls the CG on
+    //  its round-off floor until the iteration cap.  Default
+    //  1e-4:  E's own discretization error is ~1e-3 relative
+    //  ( it is a projection,  not a state ),  so solving it
+    //  below that buys nothing;  1e-4 takes 1-2 iterations,  a
+    //  tighter target costs a full extra linear solve per step
+    //  ( measured:  1e-8 doubles the magnetized bench's step ).
+    //  The M1 hierarchy is constant,  so this solve is
+    //  warm-started from the previous step's E.
+    float_t    ee_emf_tol;
     //  ee_coarse_iter / ee_coarse_tol:  the cap and the
     //  tolerance of the COARSEST level's nested PCG.  A solver
     //  setting,  not a method setting:  the coarse solve only

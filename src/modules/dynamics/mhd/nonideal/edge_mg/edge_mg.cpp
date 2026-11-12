@@ -44,7 +44,7 @@ __host__ par_t::par_t(  )
     ee_dt      =   0.;
     ee_a_bridge =  0;
     ee_tol     = edge_mg_default_ee_tol;
-    ee_rep_tol = float_t( 1e-8 );
+    ee_emf_tol = float_t( 1e-4 );
     ee_coarse_iter = 2;
     ee_coarse_tol  = float_t( 1e-10 );
     return;
@@ -98,12 +98,12 @@ __host__ void par_t::read( const input & args )
     ee_tol     = args.get< type::float_t >
                ( "nonideal", "ee_tol",
                  edge_mg_default_ee_tol );
-    ee_rep_tol = args.get< type::float_t >
-               ( "nonideal", "ee_rep_tol", float_t( 1e-8 ) );
-    if( ! ( ee_rep_tol > float_t( 0. ) ) )
+    ee_emf_tol = args.get< type::float_t >
+               ( "nonideal", "ee_emf_tol", float_t( 1e-4 ) );
+    if( ! ( ee_emf_tol > float_t( 0. ) ) )
     {
         throw std::runtime_error
-        ( "mhd_ee::ni::edge_mg:  ee_rep_tol must be > 0." );
+        ( "mhd_ee::ni::edge_mg:  ee_emf_tol must be > 0." );
     }
     ee_coarse_iter = args.get< int >
                ( "nonideal", "ee_coarse_iter", 2 );
