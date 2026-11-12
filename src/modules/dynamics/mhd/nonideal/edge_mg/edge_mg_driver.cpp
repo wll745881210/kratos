@@ -703,8 +703,9 @@ __host__ void driver_t::_bridge_in
 //  per-face table ( owner cell,  face-local side, owner area,
 //  degenerate mask ),  all geometry:  rebuilding the per-cell
 //  areas every step is pure waste,  so the table is built
-//  here,  once.  rep_old starts at the INCOMING edge state,
-//  so the first step's increment is measured from it.
+//  here,  once.  Mode 1 forms its EMF from the edge state,  so
+//  there is no representation cache any more;  mode 0's own
+//  table ( the cell -> edge CSR ) is built alongside.
 __host__ void driver_t::_tail_setup
 ( device::base_t & dev, view_t & v, const par_t & par,
   const geo_sph_t & g, const geo_t & geo_h )
@@ -731,28 +732,12 @@ __host__ void driver_t::_tail_setup
     //  accumulation order is the host's ),  the cached d1 face
     //  rows and the wall-edge mask.
     wb0_dev_setup( st.wb0, dev, geo_h, c, st.far.data(  ),
-                   v.a, v.bf );
-    if( par.ee_writeback == 1 )
-    {
-        st.p_rep_old = ( float_t * ) dev.f_malloc
-                     ( sizeof( float_t ) * size_t( c.n_face ) );
-        st.p_rep_new = ( float_t * ) dev.f_malloc
-                     ( sizeof( float_t ) * size_t( c.n_face ) );
-        //  rep_old is built from the INCOMING edge state.  The
-        //  bridge is indexed by GLOBAL edge id,  so the state is
-        //  first gathered into a compact vector and expanded
-        //  back into the raw per-edge array -- a device round
-        //  trip,  once,  not per step.
-        st.mf.gather( v.a, st.mf.lv[ 0 ].p_z );
-        st.mf.expand( v.a, st.mf.lv[ 0 ].p_z, st.mf.p_xraw0 );
-        int     it0( 0 );
-        float_t res0( 0. );
-        ni_ie_represent_dev_raw
-            ( dev, c, ( const cell_blk_t * ) st.p_blk,
-              st.mf.p_xraw0, st.rep_dev, st.p_rep_old,
-              float_t( par.ee_tol ), par.ee_iter, it0, res0,
-              256 );
-    }
+                   v.a, v.bf, st.blk_h.data(  ) );
+    //  Mode 1 no longer caches a representation:  the write-back
+    //  forms its EMF from the edge state ( the constitutive
+    //  projection ),  so there is no M2 solve per step and no
+    //  rep_old to seed.  `st.p_rep_old` / `st.p_rep_new` stay
+    //  null;  the rep kernels are still exercised by the K6 gate.
     return;
 };
 
@@ -794,26 +779,25 @@ __host__ void driver_t::_tail
     float_t r_res( 0. );
     if( par.ee_writeback == 1 )
     {
-        //  Mode 1:  bf += P_out( a_new ) - P_out( a_old ).
-        st.mf.expand( v.a, st.mf.lv[ 0 ].p_x, st.mf.p_xraw0 );
-        //  Warm start from the previous step's rep: it converges in
-        //  fewer iterations,  and the scalar readback count does
-        //  not change ( it is still one 8-float copy per
-        //  iteration ).
-        ni_ie_represent_dev_raw
-            ( dev, st.cx, ( const cell_blk_t * ) st.p_blk,
-              st.mf.p_xraw0, st.rep_dev, st.p_rep_new,
-              float_t( par.ee_tol ), par.ee_iter, r_it, r_res,
-              256, st.p_rep_old );
-        if( std::getenv( "MF_TAIL_TRACE" ) != nullptr )
-        {
-            std::printf( "CXX k6-tail:  r_it %d  r_res %.3e\n",
-                         r_it, double( r_res ) );
-            std::fflush( stdout );
-        }
-        ni_ie_writeback_dev
-            ( dev, st.wb, v.bf, st.p_rep_old, st.p_rep_new, 256 );
-        std::swap( st.p_rep_old, st.p_rep_new );
+        //  Mode 1:  the edge state's constitutive EMF
+        //
+        //      E = ( lump M1 )^{-1} M12^T ( eta J flux )
+        //
+        //  followed by the incidence update  bf += -dt d1( E ).
+        //  The increment is a discrete curl,  so `d2 d1 = 0`
+        //  keeps div B exact for ANY eta;  the Hodge star lives
+        //  in the CONSTITUTIVE law ( flux -> edge 1-form )  and
+        //  never touches the CT state directly.  The old
+        //  representation increment  bf += P_out( a_new ) -
+        //  P_out( a_old )  is gone:  the star is the adjoint L2
+        //  projection and does not commute with d,  so that
+        //  route injected div B at every diffusion increment
+        //  ( the poloidal-field disk case,  2.7e-2 ).
+        st.mf.expand( v.a, st.mf.lv[ 0 ].p_x, nullptr );
+        ni_ie_writeback1_dev
+            ( dev, st.wb, st.wb0, ( const cell_blk_t * ) st.p_blk,
+              v.bf, v.a, ( const float2_t * ) st.p_lat,
+              dt, par.bc_edge, 256 );
     }
     else
     {
@@ -825,8 +809,17 @@ __host__ void driver_t::_tail
             ( dev, st.wb, st.wb0, v.bf, v.a,
               ( const float2_t * ) st.p_lat, dt, par.bc_edge, 256 );
     }
-    out.it    = out.it + r_it;
-    out.res   = std::max( out.res, r_res );
+    //  The tail's representation solve is reported separately
+    //  and deliberately NOT charged to `out.it` / `out.res`:
+    //  it is a post-processing projection whose accuracy the
+    //  flux increment needs only to a few digits,  while the
+    //  caller's convergence test asks about the LINEAR solve.
+    //  Charging it there turned a 5-iteration implicit solve
+    //  into a "did not converge" abort whenever the M2 solve
+    //  reached its round-off floor above the requested
+    //  tolerance ( the AD / strong-field disk case ).
+    out.rep_it  = r_it;
+    out.rep_res = r_res;
     return;
 };
 
@@ -893,9 +886,11 @@ __host__ void driver_t::step
     {
         std::printf
             ( "EE1 m=5 it=%d n_red=%d n_comm=%d res=%.3e"
+              "  rep it=%d res=%.3e"
               "  ( ne %d,  nc %d )\n",
               std::min( out.it, par.ee_iter ), out.n_red,
-              out.n_comm, out.res, st.n_edge, st.n_cell );
+              out.n_comm, out.res, out.rep_it, out.rep_res,
+              st.n_edge, st.n_cell );
     }
     tr_on = false;
     return;

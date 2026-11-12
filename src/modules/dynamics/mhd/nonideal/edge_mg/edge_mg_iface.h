@@ -64,6 +64,17 @@ struct par_t
     //  the CT face areas.
     int  ee_a_bridge;
     float_t    ee_tol;   // relative residual target
+    //  ee_rep_tol:  relative residual target of the per-step
+    //  representation ( M2 ) solve in the write-back tail.
+    //  It is NOT the implicit solve's tolerance:  the rep is a
+    //  post-processing projection,  its error enters the flux
+    //  increment only,  and the M2 system's attainable
+    //  accuracy is ~1e-9 on a stretched spherical block --
+    //  asking it for ee_tol = 1e-12 stalls the CG on its
+    //  round-off floor until the iteration cap.  Default
+    //  1e-8:  4-5 orders below the per-step increment's own
+    //  size,  and still reachable.
+    float_t    ee_rep_tol;
     //  ee_coarse_iter / ee_coarse_tol:  the cap and the
     //  tolerance of the COARSEST level's nested PCG.  A solver
     //  setting,  not a method setting:  the coarse solve only

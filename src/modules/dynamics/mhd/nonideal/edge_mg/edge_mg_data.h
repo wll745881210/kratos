@@ -103,6 +103,19 @@ struct wb_face_t
     int            s;   // 0 = low side,  1 = high wall
     int           ic;   // owner cell flat index ( diagnostics )
     int          deg;   // 1 = degenerate pole-ring theta face
+    //  A periodic axis stores ONE physical face TWICE in the
+    //  node box:  the canonical `nd[ a ] = 0` slot,  and the
+    //  duplicated `nd[ a ] = n[ a ]` slot one full period up.
+    //  The CT update (`intg_field`) walks the node box and
+    //  writes BOTH,  so they carry the same `B_a` and the
+    //  remainder of the code ( flux reconstruction at the last
+    //  cell,  EMF at the seam edges,  every divergence
+    //  diagnostic that reads the +1 ghost face ) may read
+    //  either.  `cplx_t` folds the seam,  so the face table
+    //  has a single entry per physical face;  `slot2` is that
+    //  duplicate and MUST receive the same value as `slot`.
+    //  -1 = no duplicate ( axis not periodic,  or n == 1 ).
+    int        slot2;   // bf.idx( nd with nd[a]=n[a] ) + a,  or -1
 };
 
 };  // namespace edge_mg

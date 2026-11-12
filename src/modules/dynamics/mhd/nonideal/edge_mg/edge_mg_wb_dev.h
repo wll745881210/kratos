@@ -11,6 +11,7 @@
 #include "../../../../../../src/types.h"
 
 #include "edge_mg_cplx.h"
+#include "edge_mg_geo.h"
 
 //  the __global__ layer of this file lives in the kernels/ subdirectory here.
 #include "kernels/ni_ie_kernels.h"
@@ -129,6 +130,7 @@ struct wb_dev_t
     int        n_deg;   // degenerate faces ( pole theta rings )
     int        n_ar0;   // faces with a non-positive owner area
     int n_written;      // faces the kernel actually updates
+    int      n_dup2;    // periodic-seam duplicates ( the slot2 set )
     int        n_dsup;  // distinct ( node, component ) slots
     //  the device table
     wb_face_t * p_face;
@@ -332,6 +334,13 @@ struct wb0_dev_t
     std::vector< float_t      >    edl;   // ne*3  edge vector
     std::vector< signed char  >  ewall;   // ne    bc mask
     std::vector< int          >  aslot;   // ne    a slot
+    std::vector< float_t      >  triad;   // nc*9  cell-centre triad
+    //  mode 1's constitutive EMF:  the cell -> edge map and
+    //  the ASSEMBLED M1 row sums ( the lumped edge mass that
+    //  turns `M12^T q` into the edge 1-form E )
+    std::vector< int          >     ge;   // nc*12 global edges
+    std::vector< float_t      >   lump;   // ne    row sum of M1
+    bool                    has_lump;   // lump was actually filled
     //  the device tables
     int         * p_cf;
     float_t     * p_ar6;
@@ -344,9 +353,14 @@ struct wb0_dev_t
     float_t     * p_edl;
     signed char * p_ewall;
     int         * p_aslot;
+    float_t     * p_triad;
+    int         * p_ge;
+    float_t     * p_lump;
     //  per-step scratch ( allocated once,  reused )
     float_t     * p_ej;
     float_t     * p_ee;
+    float_t     * p_er;    // ne  scratch:  M12^T q
+    float_t     * p_eemf;  // ne  scratch:  the EMF
 
     __host__ wb0_dev_t(  );
     __host__ bool ok(  ) const;
@@ -358,6 +372,47 @@ struct wb0_dev_t
 ////////////////////////////////////////////////////////////
 
 __host__ idx_t wb0_idx( const cplx_t & c, const int & ic );
+
+////////////////////////////////////////////////////////////
+//  The cell-centre triad:  the local orthonormal basis
+//  ( e_r, e_theta, e_phi ) written in the block's frame,  as
+//  T[ a*3 + c ] = ( e_a )_c.
+//
+//  `eta J` comes out of the assembly in the LOCAL triad ( the
+//  face normals ARE the triad axes ),  while the edge vector
+//  `dl` is a Cartesian difference ( node_x( nd + e_a ) -
+//  node_x( nd ) ).  The EMF sum  sum_cells ( eta J ) . dl
+//  must put the two in ONE frame;  without the triad the dot
+//  product silently mixes them -- on a spherical block that is
+//  not a small error,  it is an O(1) rotation ( the polar
+//  toroidal-decay leg fell to 1/100 of the STS rate that way ).
+//
+//  A Cartesian block's logical axes are the block axes,  so its
+//  triad is the identity.
+////////////////////////////////////////////////////////////
+
+template< class geo_T >
+__host__ void wb0_triad
+( const geo_T &, const idx_t &, float_t ( & T )[ 9 ] )
+{
+    T[ 0 ] = 1; T[ 1 ] = 0; T[ 2 ] = 0;
+    T[ 3 ] = 0; T[ 4 ] = 1; T[ 5 ] = 0;
+    T[ 6 ] = 0; T[ 7 ] = 0; T[ 8 ] = 1;
+    return;
+}
+
+__host__ inline void wb0_triad
+( const geo_sph_t & g, const idx_t & i, float_t ( & T )[ 9 ] )
+{
+    const float_t th = float_t( g.theta_centre( int( i[ 1 ] ) ) );
+    const float_t ph = float_t( g.phi_centre( int( i[ 2 ] ) ) );
+    const float_t st = sin( th ), ct = cos( th );
+    const float_t sp = sin( ph ), cp = cos( ph );
+    T[ 0 ] = st * cp; T[ 1 ] = st * sp; T[ 2 ] = ct;
+    T[ 3 ] = ct * cp; T[ 4 ] = ct * sp; T[ 5 ] = - st;
+    T[ 6 ] = - sp;    T[ 7 ] = cp;      T[ 8 ] = 0;
+    return;
+}
 
 ////////////////////////////////////////////////////////////
 //  Build the host tables.  `far_host` is the per-cell area
@@ -381,7 +436,8 @@ template< class geo_T >
 __host__ void wb0_build
 ( wb0_dev_t & w, const geo_T & g, const cplx_t & c,
   const float_t * far_host, const dat_3d_t< float_t > & a,
-  const dat_3d_t< float2_t > & bf )
+  const dat_3d_t< float2_t > & bf,
+  const cell_blk_t * blk_host = nullptr )
 {
     if( far_host == nullptr )
     {
@@ -443,6 +499,18 @@ __host__ void wb0_build
             w.ar6[ std::size_t( ic ) * 6 + s ] = ar;
         }
     }
+    //  ---- the cell-centre triad ( eta J lives in the local
+    //  triad,  the edge vector is Cartesian )
+    w.triad.assign( std::size_t( nc ) * 9, float_t( 0 ) );
+    for( int ic = 0; ic < nc; ++ ic )
+    {
+        float_t T[ 9 ];
+        wb0_triad( g, wb0_idx( c, ic ), T );
+        for( int q = 0; q < 9; ++ q )
+        {
+            w.triad[ std::size_t( ic ) * 9 + q ] = T[ q ];
+        }
+    }
     //  ---- the per-face d1 rows ( topology:  cache it,  the
     //  host `d1_row` is not device code )
     w.fed.assign( std::size_t( nf ) * 4, - 1 );
@@ -479,6 +547,9 @@ __host__ void wb0_build
     }
     //  ---- the CSR cell list of every edge,  ascending in
     //  the cell index ( the host's accumulation order )
+    w.ge.assign( std::size_t( nc ) * 12, - 1 );
+    w.lump.assign( std::size_t( ne ), float_t( 0 ) );
+    w.has_lump = ( blk_host != nullptr );
     std::vector< int > cnt( std::size_t( ne ) + 1, 0 );
     for( int ic = 0; ic < nc; ++ ic )
     {
@@ -492,6 +563,7 @@ __host__ void wb0_build
                     ( "wb0_build:  a cell edge is outside"
                       " the edge array." );
             }
+            w.ge[ std::size_t( ic ) * 12 + q ] = ge[ q ];
             ++ cnt[ std::size_t( ge[ q ] ) ];
         }
     }
@@ -522,6 +594,47 @@ __host__ void wb0_build
             const int e = ge[ q ];
             w.ecell[ std::size_t( cur[ std::size_t( e ) ] ) ] = ic;
             ++ cur[ std::size_t( e ) ];
+        }
+    }
+    //  ---- the lumped edge mass:  the row sum of the
+    //  ASSEMBLED M1.  `phi_e` is normalized to UNIT LINE
+    //  INTEGRAL along its own edge (`phi_e = e_a h_e / s_a`),
+    //  so the row sum reproduces the exact line integral of a
+    //  CONSTANT field ( verified:  rel err 3e-16;  the diagonal
+    //  lumping is 2.25x off ).  For a SMOOTH field the row-sum
+    //  lumping is only FIRST order in h ( probe
+    //  ppdwork/audit/lump2.py:  h 0.2 -> 0.0125 gives
+    //  8.3e-2 -> 5.4e-3 ),  while the consistent M1 solve is
+    //  O( h^2 ) or better ( 6.4e-4 -> 1.6e-7 ).  So this route
+    //  buys the cheap write-back at the price of a first-order
+    //  EMF;  a consistent solve ( a few CG sweeps with the
+    //  per-cell `m1` blocks as preconditioner ) is the upgrade
+    //  path.  div B is unaffected:  the incidence channel makes
+    //  it exact for ANY E.
+    //  `blk_host` is only needed for MODE 1's constitutive EMF
+    //  ( the lumped M1 row sums ).  Mode 0 -- and every gate that
+    //  exercises the write-back kernels in isolation -- passes
+    //  nothing here,  so the lump stays zero and only
+    //  `ni_ie_writeback1_dev` insists on it.
+    if( blk_host != nullptr )
+    {
+        for( int ic = 0; ic < nc; ++ ic )
+        {
+            const float_t * m1 = blk_host[ ic ].m1;
+            for( int q = 0; q < 12; ++ q )
+            {
+                const int e = w.ge[ std::size_t( ic ) * 12 + q ];
+                if( e < 0 )
+                {
+                    continue;
+                }
+                float_t s( 0 );
+                for( int q2 = 0; q2 < 12; ++ q2 )
+                {
+                    s += m1[ q * 12 + q2 ];
+                }
+                w.lump[ std::size_t( e ) ] += s;
+            }
         }
     }
     //  ---- the edge vector and the a-array slot,  per edge
@@ -612,7 +725,8 @@ __host__ void wb0_dev_setup
 ( wb0_dev_t & w, device::base_t & dev,
   const mesh::geo_t & geo, const cplx_t & c,
   const float_t * far_host, const dat_3d_t< float_t > & a,
-  const dat_3d_t< float2_t > & bf );
+  const dat_3d_t< float2_t > & bf,
+  const cell_blk_t * blk_host = nullptr );
 
 ////////////////////////////////////////////////////////////
 //  pass 1 -- eta ( curl B / A ) per cell.
@@ -654,5 +768,29 @@ __host__ void ni_ie_writeback0_dev
   const dat_3d_t< float_t > & a, const float2_t * p_lat,
   const float_t & dt, const int & bc_edge,
   const int & n_th_lim );
+
+////////////////////////////////////////////////////////////
+//  The mode-1 launcher.
+//
+//      ni_ie_writeback1_dev( dev, w, w0, p_blk, bf, a,
+//                            p_lat, dt, bc_edge, n_th_lim );
+//
+//  Three launches,  one barrier:  the constitutive EMF
+//
+//      E = ( lump M1 )^{-1} M12^T ( eta J flux )
+//
+//  followed by the SAME incidence update as mode 0
+//  (`wb0_face_k`).  The increment is a discrete curl,  so
+//  `d2 d1 = 0` makes it divergence-free for ANY eta -- the
+//  Hodge star stays in the constitutive law ( flux -> 1-form )
+//  and never touches the CT state directly.
+////////////////////////////////////////////////////////////
+
+__host__ void ni_ie_writeback1_dev
+( device::base_t & dev, const wb_dev_t & w,
+  const wb0_dev_t & w0, const cell_blk_t * p_blk,
+  dat_3d_t< float2_t > & bf, const dat_3d_t< float_t > & a,
+  const float2_t * p_lat, const float_t & dt,
+  const int & bc_edge, const int & n_th_lim );
 
 };                              // namespace mhd_ee::ni::edge_mg

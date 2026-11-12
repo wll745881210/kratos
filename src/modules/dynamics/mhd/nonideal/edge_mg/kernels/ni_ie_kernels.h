@@ -295,7 +295,115 @@ static __global__ void wb0_face_k
              * p_ee[ p_fed[ f * 4 + u ] ];
     }
     const float_t inc = - dt * sum;
-    p_bf[ r.slot ] += float2_t( inc / ar );
+    const float2_t db = float2_t( inc / ar );
+    p_bf[ r.slot ] += db;
+    //  same duplicate as in `wb_dev_k`:  the CT update keeps
+    //  the two copies of a periodic seam equal
+    if( r.slot2 >= 0 )
+    {
+        p_bf[ r.slot2 ] += db;
+    }
+    return;
+};
+
+static __global__ void wb1_cell_k
+( const int n_cell, const cell_blk_t * p_blk,
+  const float_t * p_ar6, const int * p_cf,
+  const signed char * p_fdg, const signed char * p_fsg,
+  const signed char * p_fnz, const int * p_fed,
+  const int * p_aslot, const float_t * p_a,
+  const float2_t * p_lat, const int * p_ge,
+  float_t * p_er )
+{
+    const int ic = int( blockIdx.x * blockDim.x + threadIdx.x );
+    if( ic >= n_cell )
+    {
+        return;
+    }
+    //  the same cf -> j3 -> ( eta J ) triad chain as
+    //  `wb0_cell_k`;  only the consumer differs:  here the
+    //  forces are the FLUXES,  so no rotation appears ( a
+    //  flux is a scalar along its face's own normal ).
+    float2_t cf[ 6 ], ar[ 6 ];
+    for( int s = 0; s < 6; ++ s )
+    {
+        const int gf = p_cf[ ic * 6 + s ];
+        ar[ s ] = float2_t( p_ar6[ ic * 6 + s ] );
+        if( p_fdg[ gf ] != 0 )
+        {
+            cf[ s ] = float2_t( 0 );
+            continue;
+        }
+        const int nz = int( p_fnz[ gf ] );
+        float2_t t( 0 );
+        for( int u = 0; u < nz; ++ u )
+        {
+            t += float2_t( p_fsg[ gf * 4 + u ] )
+               * float2_t( p_a[ p_aslot[ p_fed[ gf * 4 + u ] ] ] );
+        }
+        cf[ s ] = t;
+    }
+    float2_t j3[ 3 ];
+    j_from_curl( cf, ar, j3 );
+    const float2_t * e = p_lat + ic * 6;
+    const float2_t v0 = e[ 0 ] * j3[ 0 ]
+                      + e[ 3 ] * j3[ 1 ]
+                      + e[ 4 ] * j3[ 2 ];
+    const float2_t v1 = e[ 3 ] * j3[ 0 ]
+                      + e[ 1 ] * j3[ 1 ]
+                      + e[ 5 ] * j3[ 2 ];
+    const float2_t v2 = e[ 4 ] * j3[ 0 ]
+                      + e[ 5 ] * j3[ 1 ]
+                      + e[ 2 ] * j3[ 2 ];
+    float_t q[ 6 ];
+    for( int s = 0; s < 6; ++ s )
+    {
+        const float2_t va = ( s / 2 == 0 ? v0
+                           : s / 2 == 1 ? v1 : v2 );
+        q[ s ] = float_t( p_ar6[ ic * 6 + s ] ) * float_t( va );
+    }
+    //  the cell's 12 edges of M12^T q,  scattered to the
+    //  assembled edge array ( the glue is summed in wb1_scale_k )
+    const cell_blk_t & b = p_blk[ ic ];
+    const int * ge = p_ge + ic * 12;
+    for( int el = 0; el < 12; ++ el )
+    {
+        const int e_g = ge[ el ];
+        if( e_g < 0 )
+        {
+            continue;
+        }
+        float_t t( 0 );
+        for( int s = 0; s < 6; ++ s )
+        {
+            t += float_t( b.m12[ el * 6 + s ] ) * q[ s ];
+        }
+        atomicAdd( & p_er[ e_g ], t );
+    }
+    return;
+};
+
+static __global__ void wb1_scale_k
+( const int n_edge, const float_t * p_lump,
+  const signed char * p_ewall, const int bc_edge,
+  const float_t * p_er, float_t * p_eemf )
+{
+    const int e = int( blockIdx.x * blockDim.x + threadIdx.x );
+    if( e >= n_edge )
+    {
+        return;
+    }
+    float_t ee( 0 );
+    const float_t lu = p_lump[ e ];
+    if( lu > float_t( 0 ) )
+    {
+        ee = p_er[ e ] / lu;
+    }
+    if( bc_edge == 1 && p_ewall[ e ] != 0 )
+    {
+        ee = float_t( 0 );
+    }
+    p_eemf[ e ] = ee;
     return;
 };
 
@@ -337,7 +445,8 @@ static __global__ void wb0_cell_k
   const signed char * p_fdg, const signed char * p_fsg,
   const signed char * p_fnz, const int * p_fed,
   const int * p_aslot, const float_t * p_a,
-  const float2_t * p_lat, float_t * p_ej )
+  const float2_t * p_lat, const float_t * p_triad,
+  float_t * p_ej )
 {
     const int ic = int( blockIdx.x * blockDim.x + threadIdx.x );
     if( ic >= n_cell )
@@ -366,15 +475,28 @@ static __global__ void wb0_cell_k
     float2_t j3[ 3 ];
     j_from_curl( cf, ar, j3 );
     const float2_t * e = p_lat + ic * 6;
-    p_ej[ ic * 3     ] = float_t( e[ 0 ] * j3[ 0 ]
-                                + e[ 3 ] * j3[ 1 ]
-                                + e[ 4 ] * j3[ 2 ] );
-    p_ej[ ic * 3 + 1 ] = float_t( e[ 3 ] * j3[ 0 ]
-                                + e[ 1 ] * j3[ 1 ]
-                                + e[ 5 ] * j3[ 2 ] );
-    p_ej[ ic * 3 + 2 ] = float_t( e[ 4 ] * j3[ 0 ]
-                                + e[ 5 ] * j3[ 1 ]
-                                + e[ 2 ] * j3[ 2 ] );
+    const float2_t v0 = e[ 0 ] * j3[ 0 ]
+                      + e[ 3 ] * j3[ 1 ]
+                      + e[ 4 ] * j3[ 2 ];
+    const float2_t v1 = e[ 3 ] * j3[ 0 ]
+                      + e[ 1 ] * j3[ 1 ]
+                      + e[ 5 ] * j3[ 2 ];
+    const float2_t v2 = e[ 4 ] * j3[ 0 ]
+                      + e[ 5 ] * j3[ 1 ]
+                      + e[ 2 ] * j3[ 2 ];
+    //  eta J is in the LOCAL triad;  the edge vector `dl` the
+    //  next pass dots it with is Cartesian.  Rotate here,  once
+    //  per cell:  cart_c = sum_a ( eta J )_a T[ a*3 + c ].
+    const float_t * T = p_triad + ic * 9;
+    p_ej[ ic * 3     ] = float_t( T[ 0 ] * v0
+                                + T[ 3 ] * v1
+                                + T[ 6 ] * v2 );
+    p_ej[ ic * 3 + 1 ] = float_t( T[ 1 ] * v0
+                                + T[ 4 ] * v1
+                                + T[ 7 ] * v2 );
+    p_ej[ ic * 3 + 2 ] = float_t( T[ 2 ] * v0
+                                + T[ 5 ] * v1
+                                + T[ 8 ] * v2 );
     return;
 };
 
@@ -399,7 +521,16 @@ static __global__ void wb_dev_k
     }
     const float_t bh   = float_t( p_bf[ r.slot ] );
     const float_t flux = bh * ar + p_new[ f ] - p_old[ f ];
-    p_bf[ r.slot ] = float2_t( flux / ar );
+    const float_t b_n  = flux / ar;
+    p_bf[ r.slot ] = float2_t( b_n );
+    //  the periodic seam is stored a second time,  one period
+    //  up ( the CT update writes both copies );  leave it
+    //  behind and the +1 ghost face every divergence
+    //  diagnostic reads drifts by exactly this increment
+    if( r.slot2 >= 0 )
+    {
+        p_bf[ r.slot2 ] = float2_t( b_n );
+    }
     return;
 };
 

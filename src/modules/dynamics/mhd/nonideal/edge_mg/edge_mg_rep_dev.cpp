@@ -294,6 +294,17 @@ __host__ rep_solve_stat_t rep_dev_solve
     float_t h[ 8 ];
     dev.cp( h, st.p_sc, 8 );
     out.res = h[ 7 ];
+    //  Round-off guard.  The M2 system's attainable relative
+    //  residual on a stretched spherical block sits around
+    //  1e-9 ( block-Jacobi is the only preconditioner here ),
+    //  so a tolerance below that floor is unreachable:  the
+    //  recurrence residual then wanders instead of falling and
+    //  the loop would burn its whole cap.  Stop as soon as the
+    //  residual has not improved by a factor for `n_stag`
+    //  iterations,  and report the BEST residual seen.
+    float_t best_res = out.res;
+    int     best_it  = 0;
+    const int n_stag = 20;
     while( out.res > tol && out.it < it_max )
     {
         rep_dev_matvec( dev, c, st, p_blk, st.p_p, st.p_ap );
@@ -337,6 +348,21 @@ __host__ rep_solve_stat_t rep_dev_solve
         //  THE host read of an iteration.
         dev.cp( h, st.p_sc, 8 );
         out.res = h[ 7 ];
+        if( std::getenv( "EE_REP_TRACE" ) != nullptr )
+        {
+            std::printf( "EE_REP it %d res %.6e\n",
+                         out.it, double( out.res ) );
+            std::fflush( stdout );
+        }
+        if( out.res < best_res )
+        {
+            best_res = out.res;
+            best_it  = out.it;
+        }
+        else if( out.it - best_it >= n_stag )
+        {
+            break;
+        }
         if( !( h[ 6 ] > float_t( 0. ) ) )
         {
             //  A non-positive curvature:  alpha was zero and the
@@ -344,6 +370,10 @@ __host__ rep_solve_stat_t rep_dev_solve
             //  clean.
             break;
         }
+    }
+    if( best_res < out.res )
+    {
+        out.res = best_res;
     }
     return out;
 };
