@@ -10,8 +10,8 @@ namespace device
 // Con-/destructor
 
 __constant__ int * dbg_flag_c ;
-static int       * dbg_flag_h ( nullptr );
-static int       * dbg_flag_dh( nullptr );
+static              int * dbg_flag_h ( nullptr );
+static              int * dbg_flag_dh( nullptr );
 
 static void handle_dbg( base_t & dev )
 {

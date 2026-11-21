@@ -2,6 +2,7 @@
 
 #include "mpi.h"
 #include <thread>
+#include <cstring>
 
 namespace comm
 {
@@ -265,7 +266,7 @@ void mpi_t::local_synchronize(  )
              if( ! b.active )
                  continue;
              if( b.is_host )
-                 memcpy ( b.h, b.d, b.n );
+                 std::memcpy ( b.h, b.d, b.n );
              else
              {
                  p_dev->a_cp( b.h, b.d, b.n, b.s );
@@ -283,7 +284,7 @@ void mpi_t::local_synchronize(  )
              if( ! b.active )
                  continue;
              if( b.is_host )
-                 memcpy ( b.d, b.h, b.n );
+                 std::memcpy ( b.d, b.h, b.n );
              else
              {
                  p_dev->a_cp( b.d, b.h, b.n, b.s );

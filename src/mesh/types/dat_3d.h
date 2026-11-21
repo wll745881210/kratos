@@ -3,6 +3,7 @@
 #include "../../utilities/mapping/mapping.h"
 #include "../../types.h"
 #include "functors.h"
+#include <cstring>
 
 namespace mesh
 {
@@ -44,7 +45,7 @@ struct dat_3d_t
     };
     __host__ void operator = ( const dat_3d_t< f_T > & s )
     {
-        memcpy( this,  & s,  sizeof( dat_3d_t< f_T > )   );
+        memcpy( ( void * ) this, & s, sizeof( s ) );
         proxy = true;
     };
     __host__ void init

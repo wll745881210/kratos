@@ -24,7 +24,7 @@ static const size_t const_size
 #endif 
 
 #ifndef   __HIP_CPU_RT__
-__constant__
+static __constant__
 #endif // __HIP_CPU_RT__
 char const_pool[ const_size ];
 
@@ -290,8 +290,8 @@ void hip_t::f_launch_host
 // Device-side RNG
 
 #ifndef     __HIP_CPU_RT__
-__constant__  hip_t::rand_t * rng_c;
-__constant__ size_t         n_rng_c;
+static __constant__  hip_t::rand_t * rng_c;
+static __constant__ size_t         n_rng_c;
 
 __global__ void rng_init_ker( int seed, hip_t::rand_t * p )
 {
