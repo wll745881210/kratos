@@ -354,7 +354,9 @@ private:
     //  The two invariants of the hierarchy,  on scalars
     //  already measured: throws when either is out of band.
     static __host__ void assert_hierarchy
-    ( const type::float2_t & worst_agg, const type::float2_t & contraction );
+    ( const type::float2_t & worst_agg,
+      const type::float2_t & contraction,
+      const type::float2_t & contract_band = type::float2_t( 0.5 ) );
     //  Builds the block's hierarchy over the ladder of the
     //  settings the par file left out,  and keeps the first
     //  pair whose cycle contracts. On return st.mf is built

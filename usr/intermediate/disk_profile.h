@@ -63,6 +63,18 @@ struct disk_profile_t
     //  constant in theta ( no theta pressure gradient,  no
     //  shear )  and continuous at the cap edge.  0 = off.
     float2_t  pole_cap;
+    //  Corona density reduction ( [profile] corona_rho_fac ):
+    //  scale the atmosphere density AND pressure by a factor
+    //  ramping from 1 to corona_rho_fac across |z|/H in
+    //  [ corona_z1, corona_z2 ].  T and v_phi are unchanged
+    //  ( p and rho scale together, so dp/dr/rho is fixed );
+    //  only the coronal mass drops, so a magnetised disk wind
+    //  can blow out instead of being crushed by a massive
+    //  collapsing atmosphere.  The midplane ( |z|/H = 0 ) is
+    //  untouched.  1 = off.  The IC rho_floor still bounds it.
+    float2_t  corona_rho_fac;
+    float2_t  corona_z1;
+    float2_t  corona_z2;
 
     ////////// Functions //////////
     __host__ disk_profile_t(  )
@@ -80,6 +92,9 @@ struct disk_profile_t
         atm_z2  = 3.5;
         atm_nz  = 1024;
         pole_cap = 0;
+        corona_rho_fac = 1;
+        corona_z1 = 3;
+        corona_z2 = 4;
         return;
     };
 
@@ -118,7 +133,13 @@ struct disk_profile_t
         atm_nz = args.get< int >
                      ( "profile", "atm_nz", 1024 );
         pole_cap = args.get< float2_t >
-                     ( "profile", "pole_cap", 0 );
+                      ( "profile", "pole_cap", 0 );
+        corona_rho_fac = args.get< float2_t >
+                      ( "profile", "corona_rho_fac", 1.0 );
+        corona_z1 = args.get< float2_t >
+                      ( "profile", "corona_z1", 3.0 );
+        corona_z2 = args.get< float2_t >
+                      ( "profile", "corona_z2", 4.0 );
         return;
     };
 
@@ -140,6 +161,18 @@ struct disk_profile_t
         if( t <= 0 || t >= 1 )  return 0;
         return ( atm_A - 1 ) * 6 * t * ( 1 - t )
              / ( atm_z2 - atm_z1 );
+    };
+    //  Corona density ramp: 1 below corona_z1, corona_rho_fac
+    //  above corona_z2, smoothstep between ( same form as
+    //  atm_f ).  Multiplies p and rho together so T is fixed.
+    __host__ __device__ __forceinline__ float2_t corona_s
+    ( const float2_t & eta ) const
+    {
+        const float2_t t = ( eta - corona_z1 )
+                         / ( corona_z2 - corona_z1 );
+        if( t <= 0 )  return 1;
+        if( t >= 1 )  return corona_rho_fac;
+        return 1 + ( corona_rho_fac - 1 ) * t * t * ( 3 - 2 * t );
     };
 
     //  Column pressure at ( R, |z| ) under the exact vertical
@@ -253,12 +286,13 @@ struct disk_profile_t
             //  p in R ).
             const float2_t Rc = R > 1e-4 * r0 ? R
                                               : 1e-4 * r0;
-            const float2_t pC = col_pres( Rc, z );
             const float2_t hR = 0.01 * Rc;
-            const float2_t pL = col_pres( Rc - hR, z );
-            const float2_t pR = col_pres( Rc + hR, z );
-            const float2_t cs2z = cs2 * atm_f( z /
-                sqrt( cs2 * Rc * Rc * Rc / gm ) );
+            const float2_t H  = sqrt( cs2 * Rc * Rc * Rc / gm );
+            const float2_t s  = corona_s( z / H );
+            const float2_t pC = s * col_pres( Rc, z );
+            const float2_t pL = s * col_pres( Rc - hR, z );
+            const float2_t pR = s * col_pres( Rc + hR, z );
+            const float2_t cs2z = cs2 * atm_f( z / H );
             rho = pC / cs2z;
             pre = pC;
             const float2_t dpdr = ( pR - pL ) / ( 2 * hR );

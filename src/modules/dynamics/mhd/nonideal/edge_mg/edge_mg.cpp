@@ -55,6 +55,7 @@ __host__ par_t::par_t(  )
     ee_emf_tol = float_t( 1e-4 );
     ee_coarse_iter = 2;
     ee_coarse_tol  = float_t( 1e-10 );
+    ee_contract_band = float_t( 0.5 );
     ee_dbg     =    0;
     ee_thread_limit = 0;
     return;
@@ -129,6 +130,13 @@ __host__ void par_t::read( const input & args )
         ( "nonideal", "ee_coarse_iter", ee_coarse_iter );
     ee_coarse_tol = args.get< type::float_t >
                ( "nonideal", "ee_coarse_tol", float_t( 1e-10 ) );
+    ee_contract_band = args.get< type::float_t >
+               ( "nonideal", "ee_contract_band", float_t( 0.5 ) );
+    if( ! ( ee_contract_band > float_t( 0. )
+            && ee_contract_band < float_t( 1. ) ) )
+        throw std::runtime_error
+            ( "mhd_ee::ni::edge_mg:  ee_contract_band must be"
+              " in (0,1)." );
     if( ee_coarse_iter < 1 )
     {
         throw std::runtime_error

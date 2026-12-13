@@ -118,6 +118,14 @@ struct par_t
     //  set by par_t( ).
     int   ee_coarse_iter;
     float_t ee_coarse_tol;
+    //  ee_contract_band: the one-V-cycle contraction tripwire
+    //  ( default 0.5 ).  A high-contrast corona ( e.g. a
+    //  density-reduced wind IC ) can leave the geometric
+    //  V-cycle a weaker preconditioner; the outer CG still
+    //  converges, so the band may be raised deliberately for
+    //  such a block.  < 1 always ( a non-contracting cycle is
+    //  never a usable preconditioner ).
+    float_t ee_contract_band;
     //  Whether the par file gave ee_n_smooth and
     //  ee_coarse_iter. A block whose par leaves one of them
     //  out chooses its value on its first step ( the

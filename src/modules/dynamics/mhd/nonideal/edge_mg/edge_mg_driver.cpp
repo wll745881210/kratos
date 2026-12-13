@@ -394,7 +394,9 @@ __host__ void driver_t::measure_hierarchy
 };
 
 __host__ void driver_t::assert_hierarchy
-( const type::float2_t & worst_agg, const type::float2_t & contraction )
+( const type::float2_t & worst_agg,
+  const type::float2_t & contraction,
+  const type::float2_t & contract_band )
 {
     //  The operator entries are stored in float_t.  At single
     //  precision the device-vs-host relative mismatch sits on
@@ -413,11 +415,11 @@ __host__ void driver_t::assert_hierarchy
               " operator does not match the assembled one;"
               " refusing to solve with it." );
     }
-    if( !( contraction <= type::float2_t( 0.5 ) ) )
+    if( !( contraction <= contract_band ) )
     {
         std::printf( "CXX mf-cyc FAIL :  one V-cycle contracts"
-                     " by only %.3e ( the band is 0.5 )\n",
-                     contraction );
+                     " by only %.3e ( the band is %.3e )\n",
+                     contraction, contract_band );
         throw std::runtime_error
             ( "mhd_ee::ni::edge_mg:  mf_t:  one V-cycle does not"
               " contract;  refusing to solve with it." );
@@ -497,7 +499,7 @@ __host__ void driver_t::choose_cycle
                           dt );
             measure_hierarchy( dev, h, op, st.mf,
                                worst_agg, contraction );
-            if( contraction <= type::float2_t( 0.5 ) )
+            if( contraction <= type::float2_t( par.ee_contract_band ) )
                 return;
         }
     return;
@@ -809,7 +811,8 @@ __host__ void driver_t::_build
     type::float2_t contraction = 0.;
     choose_cycle( dev, h, op, par, dt, worst_agg,
                   contraction );
-    assert_hierarchy( worst_agg, contraction );
+    assert_hierarchy( worst_agg, contraction,
+                      type::float2_t( par.ee_contract_band ) );
     //  The constitutive EMF's hierarchy: the SAME topology
     //  and
     //  the same level numbering, but refilled with dt = 0,
