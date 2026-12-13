@@ -17,6 +17,24 @@
 namespace mhd_ee::ni::edge_mg
 {
 
+real_dot_batch_ws_t::real_dot_batch_ws_t(  )
+{
+    n_dot = 0;
+    n_cap = 0;
+    n_blk = 0;
+    pp_x = nullptr;
+    p_part = nullptr;
+    return;
+};
+
+__host__ real_vec_t::real_vec_t(  )
+{
+    n_th_lim = n_th_lim_def;
+    n_blk    = n_blk_def;
+    return;
+};
+
+
 __host__ std::tuple< dim3, dim3, int >
 real_copy_t::resource( const int & n_th_lim, const int & n ) const
 {
@@ -57,10 +75,9 @@ real_axpby_t::resource( const int & n_th_lim, const int & n ) const
     return std::make_tuple( dim3( ( m + t - 1 ) / t ), dim3( t ), 0 );
 };
 
-__host__ void real_dot_dev
+__host__ void real_vec_t::dot_dev
 ( device::base_t & dev, const float_t * p_x, const float_t * p_y,
-  float_t * p_part, const int & n, const int & n_blk,
-  float_t * p_out, const int & n_th_lim )
+  float_t * p_part, const int & n, float_t * p_out ) const
 {
     real_dot_part_t op;
     op.p_x       = p_x;
@@ -96,11 +113,10 @@ real_xpay_dev_t::resource( const int & n_th_lim, const int & n ) const
     return std::make_tuple( dim3( ( m + t - 1 ) / t ), dim3( t ), 0 );
 };
 
-__host__ void real_axpy_dev
+__host__ void real_vec_t::axpy_dev
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
   const float_t * p_a, const float_t & s,
-  const int & n, const int & n_th_lim,
-  const float_t * p_ok )
+  const int & n, const float_t * p_ok ) const
 {
     real_axpy_dev_t op;
     op.p_x  = p_x;
@@ -113,10 +129,10 @@ __host__ void real_axpy_dev
     return;
 };
 
-__host__ void real_xpay_dev
+__host__ void real_vec_t::xpay_dev
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
-  const float_t * p_be, const int & n, const int & n_th_lim,
-  const float_t * p_ok )
+  const float_t * p_be, const int & n,
+  const float_t * p_ok ) const
 {
     real_xpay_dev_t op;
     op.p_x  = p_x;
@@ -128,10 +144,9 @@ __host__ void real_xpay_dev
     return;
 };
 
-__host__ void real_copy
+__host__ void real_vec_t::copy
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const int & n,
-  const int & n_th_lim )
+  const int & n ) const
 {
     real_copy_t op;
     op.p_x = p_x;
@@ -141,10 +156,9 @@ __host__ void real_copy
     return;
 };
 
-__host__ void real_axpy
+__host__ void real_vec_t::axpy
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & a,
-  const int & n, const int & n_th_lim )
+  const float_t & a, const int & n ) const
 {
     real_axpy_t op;
     op.p_x = p_x;
@@ -155,10 +169,9 @@ __host__ void real_axpy
     return;
 };
 
-__host__ void real_xpay
+__host__ void real_vec_t::xpay
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & be,
-  const int & n, const int & n_th_lim )
+  const float_t & be, const int & n ) const
 {
     real_xpay_t op;
     op.p_x = p_x;
@@ -169,10 +182,9 @@ __host__ void real_xpay
     return;
 };
 
-__host__ void real_dmul
-( device::base_t & dev, const float_t * p_a, const float_t *
-    p_x,
-  float_t * p_y, const int & n, const int & n_th_lim )
+__host__ void real_vec_t::dmul
+( device::base_t & dev, const float_t * p_a, const float_t * p_x,
+  float_t * p_y, const int & n ) const
 {
     real_dmul_t op;
     op.p_a = p_a;
@@ -183,10 +195,9 @@ __host__ void real_dmul
     return;
 };
 
-__host__ void real_axpby
+__host__ void real_vec_t::axpby
 ( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & a,
-  const float_t & be, const int & n, const int & n_th_lim )
+  const float_t & a, const float_t & be, const int & n ) const
 {
     real_axpby_t op;
     op.p_x = p_x;
@@ -198,11 +209,9 @@ __host__ void real_axpby
     return;
 };
 
-__host__ float_t real_dot
-( device::base_t & dev, const float_t * p_x, const float_t *
-    p_y,
-  float_t * p_part, const int & n, const int & n_blk,
-  const int & n_th_lim )
+__host__ float_t real_vec_t::dot
+( device::base_t & dev, const float_t * p_x, const float_t * p_y,
+  float_t * p_part, const int & n ) const
 {
     real_dot_part_t op;
     op.p_x       = p_x;
@@ -308,11 +317,10 @@ __host__ void real_dot_batch_ws_t::init
     return;
 };
 
-__host__ real_dot_batch_stat_t real_dot_batch
+__host__ real_dot_batch_stat_t real_vec_t::batch
 ( device::base_t & dev, real_dot_batch_ws_t & ws,
   const float_t * p_y, const int & n,
-  std::vector< float_t > & dots, const int & n_th_lim
-      )
+  std::vector< float_t > & dots ) const
 {
 
     real_dot_batch_stat_t st;

@@ -3,6 +3,7 @@
 #ifdef DBG_CT_ID_DBG
 
 #include <cstring>
+#include "../../../../utilities/mapping/mapping.h"
 #include "../../hydro/integrator/integrator.h"
 
 namespace dynamics::mhd::integrator
@@ -39,7 +40,7 @@ namespace dynamics::mhd::integrator
 //  max_a | circ | >= ct_id_thr  ( 1e-4 );  the unfiltered
 //  max and the dead - cell count are printed separately.
 
-constexpr double ct_id_thr = 1.e-4;
+constexpr type::float2_t ct_id_thr = 1.e-4;
 
 //  Synthetic edge EMF.
 template< class idx_T >
@@ -107,10 +108,10 @@ __device__ __forceinline__ type::float2_t ct_id_sfc
 
 //  Pack  ( value, linear index )  for an atomic argmax:  a
 //  non - negative float orders like its bit pattern.
-__device__ __forceinline__ unsigned long long ct_id_key
+__device__ __forceinline__ size_t ct_id_key
 ( const type::float2_t & v, const unsigned int & l )
 {
-    return ( ( unsigned long long )
+    return ( ( size_t )
              __float_as_uint( float( v ) ) << 32 ) | l;
 }
 
@@ -120,7 +121,7 @@ template< class bdt_T, class itg_T, class idx_T >
 __device__ __forceinline__ void ct_id_dbg_cell
 ( const bdt_T & b_d, const itg_T & itg, const idx_T & i,
   const bool & use_ee, const bool & flat, const idx_T & tgt,
-  unsigned long long * out )
+  size_t * out )
 {
     using f2_t = type::float2_t;
     const auto & geo( b_d.geo );
@@ -141,8 +142,8 @@ __device__ __forceinline__ void ct_id_dbg_cell
                              fabs( c [ 3 + a ] ) ) );
         ff = fmax( ff, fmax( fabs( ce[ a     ] ),
                              fabs( ce[ 3 + a ] ) ) );
-        ok &= isfinite( double( c[ a ] ) )
-           && isfinite( double( c[ 3 + a ] ) );
+        ok &= isfinite( type::float2_t( c[ a ] ) )
+           && isfinite( type::float2_t( c[ 3 + a ] ) );
         s_c += c [ 3 + a ] - c [ a ];
         s_f += ce[ 3 + a ] - ce[ a ];
     }
@@ -190,11 +191,11 @@ __device__ __forceinline__ void ct_id_dbg_cell
                 int( use_ee ), int( flat ), int( hit ),
                 geo.n_dim, n0, n1, n2,
                 i[ 0 ], i[ 1 ], i[ 2 ],
-                double( rel_c ), double( s_c ), double( cf ),
-                double( rel_f ), double( s_f ), double( ff ),
-                double( c[ 0 ] ), double( c[ 1 ] ),
-                double( c[ 2 ] ), double( c[ 3 ] ),
-                double( c[ 4 ] ), double( c[ 5 ] ) );
+                type::float2_t( rel_c ), type::float2_t( s_c ), type::float2_t( cf ),
+                type::float2_t( rel_f ), type::float2_t( s_f ), type::float2_t( ff ),
+                type::float2_t( c[ 0 ] ), type::float2_t( c[ 1 ] ),
+                type::float2_t( c[ 2 ] ), type::float2_t( c[ 3 ] ),
+                type::float2_t( c[ 4 ] ), type::float2_t( c[ 5 ] ) );
     return;
 }
 
@@ -202,7 +203,7 @@ template< class bdt_T, class itg_T >
 __global__ void ct_id_dbg_k
 ( const bdt_T b_d, const itg_T f_itg, const int use_ee,
   const int flat, const type::idx_t tgt,
-  unsigned long long * out )
+  size_t * out )
 {
     const auto & geo( b_d.geo );
     const int n0( geo.n_ceff[ 0 ] );
@@ -211,9 +212,9 @@ __global__ void ct_id_dbg_k
     if( t >= n0 * n1 * geo.n_ceff[ 2 ] )
         return;
     type::idx_t i;
-    i[ 0 ] =   t % n0;
-    i[ 1 ] = ( t / n0 ) % n1;
-    i[ 2 ] =   t / ( n0 * n1 );
+    int q0;
+    utils::divmod( q0, i[ 0 ], t, n0 );
+    utils::divmod( i[ 2 ], i[ 1 ], q0, n1 );
     ct_id_dbg_cell( b_d, f_itg, i, use_ee != 0, flat != 0,
                     tgt, out );
     return;
@@ -223,28 +224,30 @@ __global__ void ct_id_dbg_k
 //  Host side:  four passes  ( flat x ee ),  one printout
 //  each,  then a detail line for the worst gated cell.
 inline void ct_id_dbg_print
-( const unsigned long long * h, const int use_ee,
+( const size_t * h, const int use_ee,
   const int flat, const int nd, const int * nce )
 {
-    auto un = [ ]( const unsigned long long & k, int & j )
+    auto un = [ ]( const size_t & k, int & j )
     {
         j = int( k & 0xffffffffull );
         const unsigned u = unsigned( k >> 32 );
+        //  Explicit 32-bit float:  the packed CT word stores float
+        //  bits regardless of PRECISION;  reinterpret them here.
         float v;
         std::memcpy( & v, & u, sizeof( v ) );
-        return double( v );
+        return type::float2_t( v );
     };
     int j0( 0 ), j1( 0 ), j2( 0 ), j3( 0 ), j4( 0 );
-    const double r0( un( h[ 0 ], j0 ) );
-    const double c1( un( h[ 1 ], j1 ) );
-    const double r2( un( h[ 2 ], j2 ) );
-    const double f3( un( h[ 3 ], j3 ) );
-    const double r4( un( h[ 4 ], j4 ) );
+    const type::float2_t r0( un( h[ 0 ], j0 ) );
+    const type::float2_t c1( un( h[ 1 ], j1 ) );
+    const type::float2_t r2( un( h[ 2 ], j2 ) );
+    const type::float2_t f3( un( h[ 3 ], j3 ) );
+    const type::float2_t r4( un( h[ 4 ], j4 ) );
     auto cell = [ ]( const int & j, const int * n, int * c )
     {
-        c[ 0 ] = j % n[ 0 ];
-        c[ 1 ] = ( j / n[ 0 ] ) % n[ 1 ];
-        c[ 2 ] = j / ( n[ 0 ] * n[ 1 ] );
+        int q0;
+        utils::divmod( q0, c[ 0 ], j, n[ 0 ] );
+        utils::divmod( c[ 2 ], c[ 1 ], q0, n[ 1 ] );
         return;
     };
     int t0[ 3 ], t1[ 3 ], t2[ 3 ], t3[ 3 ], t4[ 3 ];
@@ -279,10 +282,10 @@ inline void ct_id_dbg_run
 {
     if( step != 0 )
         return;
-    static unsigned long long * buf = nullptr;
+    static size_t * buf = nullptr;
     if( buf == nullptr )
-        buf = dev.malloc_device< unsigned long long >( 16 );
-    unsigned long long z[ 16 ], h[ 16 ];
+        buf = dev.malloc_device< size_t >( 16 );
+    size_t z[ 16 ], h[ 16 ];
     for( int k = 0; k < 16; ++ k )
         z[ k ] = 0;
     const auto & geo( b_d.geo );
@@ -297,7 +300,7 @@ inline void ct_id_dbg_run
         t = -1;
         return t;
     };
-    unsigned long long * nul = nullptr;
+    size_t * nul = nullptr;
     //  Three passes:  synthetic 2.5D - flat,  synthetic 3D,
     //  then the run 's own ee  ( where flat is moot ).
     const int us[ 3 ] = { 0, 0, 1 };
@@ -316,9 +319,9 @@ inline void ct_id_dbg_run
         //  so only that one cell prints ).
         const int j = int( h[ 0 ] & 0xffffffffull );
         type::idx_t t;
-        t[ 0 ] = j % nce[ 0 ];
-        t[ 1 ] = ( j / nce[ 0 ] ) % nce[ 1 ];
-        t[ 2 ] = j / ( nce[ 0 ] * nce[ 1 ] );
+        int q0;
+        utils::divmod( q0, t[ 0 ], j, nce[ 0 ] );
+        utils::divmod( t[ 2 ], t[ 1 ], q0, nce[ 1 ] );
         dev.launch( ct_id_dbg_k< bdt_T, itg_T >, n_bl,
                     dim3( n_th ), 0, str, b_d, f_itg, use_ee,
                     flat, t, nul );

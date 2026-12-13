@@ -51,11 +51,15 @@ struct disk_field_t
     //  funnel.
     float2_t psi_min_fac;
     int      supp_nr, supp_nt;
+    //  The domain's inner corner ( [mesh] x_min ),  the reference
+    //  point of the flux - function floor Phimin.
+    type::coord2_t x_min;
 
     ////////// Functions //////////
     __host__ disk_field_t(  )
     {
         on = 0;   beta0 = 1e5;   mu = 1;   polarity = 1;
+        x_min = 0;
         return;
     };
 
@@ -71,6 +75,8 @@ struct disk_field_t
                    ( "field", "polarity", 1.0 );
         psi_min_fac = args.get< float2_t >
                       ( "field", "psi_min_fac", 0.0 );
+        x_min   = args.get< type::coord2_t >
+                  ( "mesh", "x_min", 0 );
         return;
     };
 
@@ -128,9 +134,14 @@ struct disk_field_t
         //  Phimin:  the clamp --  the ( r_in, th_min )
         //  corner value by default,  lifted to
         //  psi_min_fac * A0 when the polar - funnel
-        //  exclusion is on.
-        const float2_t r_in  = geo.x_fc( 0, 0 );
-        const float2_t th_in = geo.x_fc( 1, 0 );
+        //  exclusion is on.  The corner is the DOMAIN's
+        //  ( [mesh] x_min ),  not this block's:  on a mesh
+        //  of several blocks a block that starts away from
+        //  the corner would get another floor,  hence
+        //  another field,  than the same place on a
+        //  single - block mesh.
+        const float2_t r_in  = x_min[ 0 ];
+        const float2_t th_in = x_min[ 1 ];
         float2_t Phimin = aphi_raw( r_in * sin( th_in ),
             th_in, A0, prof.r0, zeta, mu )
             * r_in * sin( th_in );
@@ -160,11 +171,10 @@ struct disk_field_t
         //  clamp is already folded:   A_phi * R = max( raw,
         //  Phimin ).
 
-        //  The degenerate pole edges ( th_f = 0 / pi ):  the face
-        //  area  ~ sin th  vanishes,  so  B = dA / area  is
-        //  0 / 0  there.  Take the regular limit instead:  B_r
-        //  carried over from the adjacent edge,  B_th = 0 ( the
-        //  Phimin - clamped funnel field is radial ).
+        //  Only the constant - theta face degenerates at a pole.
+        //  A radial face of a polar cell spans a finite theta
+        //  interval, so the same discrete curl gives its B_r and
+        //  preserves div B = 0.  Set only B_theta to zero there.
         auto deg_th = [ & ] ( const int j )
         {
             //  The same criterion the spherical meshgen uses to
@@ -175,14 +185,12 @@ struct disk_field_t
         auto br_face = [ & ] ( const int i, const int j,
                                const int k )
         {
-            const int je = deg_th( j ) ? ( j > 0 ? j - 1 : 1 )
-                                       : j;
-            type::idx_t fi;   fi[ 0 ] = i;   fi[ 1 ] = je;
+            type::idx_t fi;   fi[ 0 ] = i;   fi[ 1 ] = j;
             fi[ 2 ] = k;
             const float2_t Ar = geo.surface( fi, 0 );
             return ( type::float_t ) ( polarity *
-                ( A3[ ( je + 1 ) * nA0 + i ]
-                  - A3[ je * nA0 + i ] ) / Ar );
+                ( A3[ ( j + 1 ) * nA0 + i ]
+                  - A3[ j * nA0 + i ] ) / Ar );
         };
         for( int k = 0; k < n2; ++ k )
             for( int j = 0; j < n1; ++ j )

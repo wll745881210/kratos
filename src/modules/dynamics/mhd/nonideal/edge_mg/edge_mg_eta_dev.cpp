@@ -7,7 +7,7 @@
 //  The host half of the eta lattice.
 //
 //  Both entries are one launch and one barrier:  the device
-//  packs eta where eta already is,  and the sub-cell stretch
+//  packs eta where eta already is, and the sub-cell stretch
 //  reuses `eta_centre` from the header.
 //  Nothing here is device code -- the `__global__` layer
 //  is in kernels/ni_ie_kernels.h and the two `apply`s
@@ -26,7 +26,7 @@ eta_lat_t::resource( const int & n_th_lim ) const
                             dim3( t ), 0 );
 };
 
-__host__ void ni_ie_eta_lat_dev
+__host__ void eta_lat_t::launch
 ( device::base_t & dev, const mesh::geo_t & geo,
   const mesh::dat_3d_t< float_t > & eta,
   float2_t * p_lat, const int & n_th_lim )
@@ -53,7 +53,7 @@ eta_xc_t::resource( const int & n_th_lim ) const
                             dim3( t ), 0 );
 };
 
-__host__ void ni_ie_eta_xc_dev
+__host__ void eta_xc_t::launch
 ( device::base_t & dev, const geo_sph_t & g,
   const idx_t & n_ceff, float2_t * p_xc, const int & n_th_lim )
 {

@@ -1,60 +1,34 @@
 #pragma once
 
-////////////////////////////////////////////////////////////
-//  Face-centered Laplacian implicit solver for the magnetic
-//  diffusion
-//
-//      ( I - dt eta nabla^2 ) B_new = B_old ,
-//
-//  per-component ( the Laplacian form;  SPD ).
-//  This is the foundation and the smoother for the
-//  face-centered multigrid.
-//
-//  Style:  the operations live in the implicit_t object
-//  ( device member functions,  derivable / overridable );
-//  the __global__ kernels are thin forwarders.   The
-//  compute paths use type::float_t ( mixed precision:
-//  FP32 by default,  FP64 via PRECISION = 2 ).
-//
-//  Boundary:  a periodic ghost wrap suffices for the
-//  single-block validation here;  the multigrid hierarchy
-//  will use its own keeper ( act_bnd_l ) for the general
-//  case.
+//  The face-centred Laplacian implicit leg ( mode = 2 ):
+//  ( I - dt eta nabla^2 ) B_new = B_old per component,  by
+//  red-black Gauss-Seidel. The operations are implicit_t
+//  device
+//  members;  the kernels are thin forwarders.
 
 #include "../../../../../../src/mesh/mesh.h"
+#include "../../../../../utilities/mapping/mapping.h"
 #include "../../../../../../src/utilities/types/crtp.h"
 #include "../../../../../../src/utilities/mapping/reduction.h"
 #include "../../../../../../src/utilities/functions.h"
 #include "../../../../../../src/modules/dynamics/mhd/types/block_data.h"
+#include "kernels/ni_imp_kernels.h"
 #include <utility>
 
 namespace mhd_ee::ni
 {
 using type:: float_t;
 
-
 ////////////////////////////////////////////////////////////
 //  Thin kernels ( forward declarations;  definitions follow
 //  the object ).
-
-template< class bdt_T, class imp_T, bool TO_X >
-__global__ void ni_imp_cp_k( const bdt_T, const imp_T & );
-template< class bdt_T, class imp_T, class eta_T >
-__global__ void ni_gs_k
-( const bdt_T, const imp_T &, const eta_T &, const int );
-template< class bdt_T, class imp_T, auto V >
-__global__ void ni_imp_wrap_k( const bdt_T, const imp_T & );
-template< class bdt_T, class imp_T, class eta_T >
-__global__ void ni_imp_res_k
-( const bdt_T, const imp_T &, const eta_T &, float_t * );
-
-////////////////////////////////////////////////////////////
-//  The implicit-diffusion operator object
 
 template< class derived_T = crtp::dummy_t >
 struct implicit_t
 {
     __crtp_def_self__( implicit_t, derived_T );
+    int dbg { 0 };   //  print the GS summary when nonzero
+    static constexpr int n_th_gs = 128;   // GS threads
 
     ////////// Device-side operations //////////
 
@@ -196,7 +170,9 @@ struct implicit_t
             if( i[ d ] < 0 || i[ d ] > hi )
             {
                 gho      = true;
-                src[ d ] = ( ( i[ d ] % per ) + per ) % per;
+                int dm_q, dm_r;
+                utils::divmod( dm_q, dm_r, i[ d ], per );
+                src[ d ] = dm_r < 0 ? dm_r + per : dm_r;
             }
         }
         if( gho )
@@ -235,8 +211,8 @@ struct implicit_t
     ( const bdt_T & b_d ) const
     {
         const auto & nc = b_d.fld.cg_x.n_cell;
-        const int n_th = nc[ 0 ] < 128
-            ? int( nc[ 0 ] ) : 128;
+        const int n_th = nc[ 0 ] < n_th_gs
+            ? int( nc[ 0 ] ) : n_th_gs;
         return std::make_tuple
             ( dim3( nc[ 1 ], nc[ 2 ],
                     ( int( nc[ 0 ] ) + n_th - 1 ) / n_th ),
@@ -261,7 +237,9 @@ struct implicit_t
         //  Initial guess:  x = bf ( the old field ).
         for( auto & d : mod )
         {
-            auto b_d ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+            auto b_d
+                ( dynamics::mhd::proxy_t::d
+                    ( d.d(  ) ) );
             b_d.dt = float_t( dtc );
             b_d.dt   = float_t( dtc );
             const auto res = f_itg.field_res( b_d );
@@ -285,7 +263,9 @@ struct implicit_t
             {
                 for( auto & d : mod )
                 {
-                    auto b_d ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+                    auto b_d
+                        ( dynamics::mhd::proxy_t::d
+                            ( d.d(  ) ) );
                     b_d.dt = float_t( dtc );
                     const auto res = f_itg.field_res( b_d );
                     dev.launch( ni_gs_k< decltype( b_d ),
@@ -296,7 +276,9 @@ struct implicit_t
                 dev.sync_all_streams(  );
                 for( auto & d : mod )
                 {
-                    auto b_d ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+                    auto b_d
+                        ( dynamics::mhd::proxy_t::d
+                            ( d.d(  ) ) );
                     b_d.dt = float_t( dtc );
                     const auto res = f_itg.field_res( b_d );
                     dev.launch( ni_imp_wrap_k
@@ -315,7 +297,9 @@ struct implicit_t
                 dev.cp( p_res, & zero, 1 );
                 for( auto & d : mod )
                 {
-                    auto b_d ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+                    auto b_d
+                        ( dynamics::mhd::proxy_t::d
+                            ( d.d(  ) ) );
                     b_d.dt = float_t( dtc );
                     //  The residual kernel reduces into a
                     //  __dyn_shared__ scratch ->  needs
@@ -342,14 +326,20 @@ struct implicit_t
                     break;
             }
         }
-        printf
-            (
-            "  [implicit] dtc = %e, GS it = %d, res = %e\n",
-            float_t( dtc ), it, float_t( h_fin ) );
+        if( dbg )
+        {
+            printf
+                (
+                "  [implicit] dtc = %e, GS it = %d,"
+                " res = %e\n",
+                float_t( dtc ), it, float_t( h_fin ) );
+        }
         //  Write the result back into bf ( slice 0 ).
         for( auto & d : mod )
         {
-            auto b_d ( dynamics::mhd::proxy_t::d( d.d(  ) ) );
+            auto b_d
+                ( dynamics::mhd::proxy_t::d
+                    ( d.d(  ) ) );
             b_d.dt = float_t( dtc );
             const auto res = f_itg.field_res( b_d );
             dev.launch( ni_imp_cp_k  < decltype( b_d ),
@@ -365,88 +355,6 @@ struct implicit_t
         dev.sync_all_streams(  );
         return;
     };
-};
-
-////////////////////////////////////////////////////////////
-//  Thin kernels ( forward to the object )
-
-template< class bdt_T, class imp_T, bool TO_X >
-__global__ void ni_imp_cp_k
-( const bdt_T b_d, const imp_T & f_imp )
-{
-    const auto & geo  = b_d.geo;
-    type::idx_t  i    = { 0, int( blockIdx.x ),
-                               int( blockIdx.y ) };
-    const int n_feff  = blockDim.x + ( blockIdx.z + 1 ==
-                                       gridDim.z ? 1 : 0 );
-    for( int j = threadIdx.x; j < n_feff; j += blockDim.x )
-    {
-        i[ 0 ] = blockDim.x * blockIdx.z + j;
-        for( int a = 0; a < geo.n_dim; ++ a )
-        {
-            if( TO_X )  f_imp.cp_to_x ( b_d, i, a );
-            else        f_imp.cp_to_bf( b_d, i, a );
-        }
-    }
-    return;
-};
-
-template< class bdt_T, class imp_T, class eta_T >
-__global__ void ni_gs_k
-( const bdt_T b_d, const imp_T & f_imp, const eta_T & f_eta,
-  const int stg )
-{
-    return f_imp.gs_sweep( b_d, stg, f_eta );
-};
-
-template< class bdt_T, class imp_T, auto V >
-__global__ void ni_imp_wrap_k
-( const bdt_T b_d, const imp_T & f_imp )
-{
-    const auto & geo  = b_d.geo;
-    auto       & v    = b_d.fld.*V;
-    const auto & ng   = v.n_gh;
-    const auto & nc   = v.n_cell;
-    type::idx_t  i;
-    //  Cover the full padded box ( including the ghost
-    //  shell );  logical indices start at - n_gh.
-    i[ 0 ] = blockDim.x * int( blockIdx.z )
-             + int( threadIdx.x ) - ng[ 0 ];
-    i[ 1 ] = int( blockIdx.x ) - ng[ 1 ];
-    i[ 2 ] = int( blockIdx.y ) - ng[ 2 ];
-    if( i[ 0 ] >= nc[ 0 ] - ng[ 0 ] )
-        return;
-    for( int a = 0; a < geo.n_dim; ++ a )
-        f_imp.wrap_face( b_d, i, a, v );
-    return;
-};
-
-template< class bdt_T, class imp_T, class eta_T >
-__global__ void ni_imp_res_k
-( const bdt_T b_d, const imp_T & f_imp, const eta_T & f_eta,
-  float_t * out )
-{
-    __dyn_shared__( float_t, mx );
-    float_t      acc  ( 0 );
-    const auto & geo  = b_d.geo;
-    type::idx_t  i    = { 0, int( blockIdx.x ),
-                               int( blockIdx.y ) };
-    const int n_feff  = blockDim.x + ( blockIdx.z + 1 ==
-                                       gridDim.z ? 1 : 0 );
-    for( int j = threadIdx.x; j < n_feff; j += blockDim.x )
-    {
-        i[ 0 ] = blockDim.x * blockIdx.z + j;
-        for( int a = 0; a < geo.n_dim; ++ a )
-            acc = utils::max
-                ( acc, f_imp.residual( b_d, i, a, f_eta ) );
-    }
-    mx[ threadIdx.x ] = acc;
-    __syncthreads(  );
-    utils::block_reduce< float_t, __max1 >
-        ( mx, blockDim.x );
-    if( threadIdx.x == 0 )
-        utils::atomic_max( out, mx[ 0 ] );
-    return;
 };
 
 };  // namespace mhd_ee::ni

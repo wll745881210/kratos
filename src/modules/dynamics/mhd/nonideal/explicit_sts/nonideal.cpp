@@ -9,7 +9,7 @@
 //
 //  What is instantiated and why:
 //
-//    ni_t<>            = ni_t< dynamics::mhd::integrator::rk2_t<>,
+//    ni_t<> = ni_t< dynamics::mhd::integrator::rk2_t<>,
 //                              const_eta_t >
 //      the DEFAULT explicit / split non - ideal integrator,
 //      exactly the type the header 's enroll recipe names
@@ -23,17 +23,21 @@
 //    ni_eos_t<>        = ni_eos_t< const_eta_t >
 //      the matching EOS wrapper  ( the parabolic dt cap ).
 //
-//  ------------------------------------------------------------
-//  The implicit curl - curl leg is not instantiated: it has no
-//  driver,  no proxy statics and no supporting headers in this
+//  --------------------------------------------------------
+//  The implicit curl - curl leg is not instantiated: it has
+//  no
+//  driver, no proxy statics and no supporting headers in
+//  this
 //  build.  [nonideal] mg_cc > 0 throws in ni_t::init rather
-//  than being silently ignored -- ignoring it would change the
+//  than being silently ignored -- ignoring it would change
+//  the
 //  physics without saying so.
-//  ------------------------------------------------------------
+//  --------------------------------------------------------
 //
 //  NOTE the include ORDER.   ni_t 's  init / diffuse  take
 //  dynamics::base_t  BY REFERENCE and touch its members
-//  ( mod.p_dev / mod.p_bdk ), so the base must be a COMPLETE
+//  ( mod.p_dev / mod.p_bdk ), so the base must be a
+//  COMPLETE
 //  type here --  i.e. the dynamics module header,  not just
 //  the non - ideal one. Without ../mhd.h the instantiation
 //  dies with a wall of " incomplete type dynamics::base_t "

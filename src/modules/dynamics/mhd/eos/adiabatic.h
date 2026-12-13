@@ -23,6 +23,18 @@ struct adiabatic_t : hydro::eos::adiabatic_t
     ////////// Initialization //////////
     __host__ adiabatic_t(  ) { this->n_hyd = 8; };
 
+    template< class f_T, class f2_T >
+    __device__ f_T c2p_mhd
+    ( f_T * prim, f2_T * cons, f_T * p_src, f2_T * c_src,
+      const f2_T & e_m ) const
+    {
+        c_src[ idx::ene ] -= e_m;
+        const auto cs2 = this->get_self().c2p
+            ( prim, cons, p_src, c_src );
+        c_src[ idx::ene ] += e_m;
+        return cs2;
+    };
+
     // The device-side operator() strides both the
     // conserved and the primitive staging by
     // hyd.n_fld() ( species ride along through the
@@ -44,7 +56,9 @@ struct adiabatic_t : hydro::eos::adiabatic_t
 
         const int  n_th = std::min( hyd.u.n_cell[ 0 ],
                                     this->n_th_lim );
-        if( b_d.geo.n_ceff[ 0 ] % n_th != 0 )
+        int dm_q, dm_r;
+        utils::divmod( dm_q, dm_r, b_d.geo.n_ceff[ 0 ], n_th );
+        if( dm_r != 0 )
             throw std::runtime_error
                 ( "Indivisible stride, mhd::eos::"
                   "adiabatic_t." );
@@ -194,10 +208,7 @@ void adiabatic_t< derived_T >::operator(  )
     // around the call (per-cell thread ownership).
     for( int  n = 0; n < n_var; ++ n )
          v_c[ n ] =  c [ n ];
-    c[ idx::ene ] -=   e_m;
-
-    self.c2p( v_p, v_c, p, c );
-    c[ idx::ene ] +=   e_m;
+    self.c2p_mhd( v_p, v_c, p, c, e_m );
     const auto gamma = this->gamma;
     for( int n = 0; n < n_var; ++ n )
          p[ n ] = v_p[ n ];

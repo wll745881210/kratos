@@ -80,7 +80,6 @@ void input::read_ascii(  )
 
     std::ifstream fin( input_file_name.c_str(  ) );
 
-    prefix_all.clear(  );
     while( ! fin.eof(  ) )
     {
         getline ( fin, line_temp );
@@ -104,6 +103,13 @@ void input::read_ascii(  )
         item_map    [ key_expand ( prefix,  item_temp ) ]
                     = utils::string::trim( value_temp ) ;
     }
+    prefix_all.clear(  );
+    for( const auto & p : item_map )
+    {
+        const auto s = utils::string::split( p.first, '|' );
+        if( s.size(  ) > 1 )
+            prefix_all.insert( s[ 0 ] );
+    }   // Avoid flushing the item_map if multiple par files
     return;
 }
 

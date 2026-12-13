@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include "../../../../../utilities/mapping/mapping.h"
 #include <cmath>
 #include <stdexcept>
 #include <string>
@@ -18,54 +19,18 @@
 #include "edge_mg_hier.h"
 #include "edge_mg_solve.h"
 
-//  the __global__ layer of this file lives in the kernels/ subdirectory here.
+//  the __global__ layer of this file lives in the kernels/
+//  subdirectory here.
 #include "kernels/ni_mg_kernels.h"
 
-////////////////////////////////////////////////////////////
-//  The device-resident,  MATRIX-FREE multigrid.
-//
-//  The operator is
-//
-//      A = M1 + dt K ,
-//
-//  stored as one 12x12 block per cell ( level 0 ) and
-//  applied by gather / block-multiply / scatter,  so no
-//  assembled CSR,  no `nc x 1600 B` block array on the bus
-//  and no global matrix of any kind takes part in a step.
-//
-//  The coarse operators are the Galerkin images
-//  A_l = P^T A_{l-1} P.  `build_P` ( edge_mg_hier.h ) maps
-//  the twelve edges of a fine cell ONLY onto the twelve
-//  edges of its own parent coarse cell,  and that is what
-//  makes this hierarchy cheap to hold on the device:
-//
-//      A_l = sum_{ C in level l } B_C ,
-//      B_C = sum_{ c in C } W_c^T A_{l-1,c} W_c ,
-//
-//  with W_c the ( sparse, at most two entries per row ) 12
-//  by 12 restriction of P to the cell's rows.  So EVERY
-//  level is again a sum of per-cell 12x12 blocks,  the
-//  matrix-free apply and the block-Jacobi smoother run
-//  verbatim at every level,  and the only per-step work on
-//  a coarse level is a deterministic block aggregation
-//  kernel ( one thread per coarse cell,  fixed order,  no
-//  atomics ).
-//
-//  What is NOT here:  the auxiliary ( HX node space,  face
-//  space ) smoothers of the assembled path.  The smoother is
-//  a per-cell block Jacobi,  which is the device-friendly
-//  form of the same operator family.
-//
-//  Two invariants this file relies on:
-//
-//    (1) the aggregation plan is derived from the P CSR that
-//        the host built,  not from a second reading of the
-//        prolongation weights -- a re-derivation would repeat
-//        any weight mistake silently;
-//    (2) every coarse column of a fine cell's P rows must
-//        belong to the twelve local edges of that cell's
-//        parent -- otherwise the block structure is broken
-//        and build() throws instead of answering wrongly.
+//  The device-resident matrix-free multigrid: A = M1 + dt K
+//  as
+//  one 12x12 block per cell, applied by gather / multiply /
+//  scatter. Every coarse level is the Galerkin image, again
+//  per-cell blocks. The aggregation plan comes from the
+//  host P
+//  CSR;  each fine cell's P rows map only onto its parent's
+//  twelve edges ( build() throws otherwise ).
 
 namespace mhd_ee::ni::edge_mg
 {
@@ -79,14 +44,14 @@ using mesh:: dat_3d_t;
 //  How one coarse cell is assembled from its fine children.
 //
 //  Per ( child, local edge e ) there are at most four
-//  prolongation entries:  `p_cidx[ ( child*12 + e )*4 + k ]`
+//  prolongation entries: `p_cidx[ ( child*12 + e )*4 + k ]`
 //  is the coarse LOCAL edge of the parent ( 0..11,  or -1
 //  for "no such entry" ) and `p_w` the matching weight.
 //  Two entries happen per coarsened TRANSVERSE axis,  where
 //  a fine edge sits between a coarse node and a coarse
 //  half-node,  so two coarsened axes give four.
 //
-//  Rows and children are grouped by parent:  the children of
+//  Rows and children are grouped by parent: the children of
 //  coarse cell C are
 //  `p_child[ p_start[ C ] .. p_start[ C + 1 ] - 1 ]`.
 struct mf_agg_t
@@ -101,11 +66,11 @@ struct mf_agg_t
 ////////////////////////////////////////////////////////////
 //  One level.
 //
-//  `c`,  `p_keep`,  `p_comp` and `p_cnt` are TOPOLOGY:  they
+//  `c`, `p_keep`, `p_comp` and `p_cnt` are TOPOLOGY: they
 //  are built once.  `p_ablk` ( level > 0 ) is the level's
-//  operator as 144 numbers a cell,  refilled every step from
+//  operator as 144 numbers a cell, refilled every step from
 //  the level below.  Level 0 has no `p_ablk`:  its operator
-//  is the per-step cell block `p_blk0`,  which is already on
+//  is the per-step cell block `p_blk0`, which is already on
 //  the device.
 struct mf_lvl_t
 {
@@ -130,13 +95,15 @@ struct mf_lvl_t
 };
 
 ////////////////////////////////////////////////////////////
-//  A per-cell block aggregation,  one thread per coarse cell.
+//  A per-cell block aggregation, one thread per coarse
+//  cell.
 //
 //  `B_C = sum over the children c of  W_c^T A_c W_c`.  The
-//  loop order is fixed by the cell / edge numbering,  not by
-//  the thread scheduler:  no atomics,  a private accumulator,
+//  loop order is fixed by the cell / edge numbering, not by
+//  the thread scheduler: no atomics, a private accumulator,
 //  one store.  Compared with the host Galerkin product,  a
-//  difference can only be the floating-point summation order.
+//  difference can only be the floating-point summation
+//  order.
 struct blk_agg_t
 {
     cplx_t                  cc;
@@ -221,10 +188,14 @@ struct blk_agg_t
 //  The DIAGONAL of a level,  accumulated from its cells.
 //
 //  A per-cell 12x12 block is NOT a smoother here:
-//  lam_max( S A ) grows like h^-2,  while the diagonal Jacobi
-//  has a mesh-independent lam_max( D^-1 A ) of about 3.8.  So
-//  the smoothing is a DAMPED diagonal Jacobi and this kernel
-//  is its only setup:  d[ comp[e] ] = sum over the cells that
+//  lam_max( S A ) grows like h^-2, while the diagonal
+//  Jacobi
+//  has a mesh-independent lam_max( D^-1 A ) of about 3.8.
+//  So
+//  the smoothing is a DAMPED diagonal Jacobi and this
+//  kernel
+//  is its only setup: d[ comp[e] ] = sum over the cells
+//  that
 //  hold e of A_c[ e ][ e ],  which is exactly the CSR
 //  diagonal of the assembled operator.
 struct blk_diag_t
@@ -239,9 +210,10 @@ struct blk_diag_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+                int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ];
         c.cell_edges( i, ge );
         for( int e = 0; e < 12; ++ e )
@@ -277,12 +249,16 @@ struct blk_diag_t
 ////////////////////////////////////////////////////////////
 //  The scalars of an iteration,  on the device.
 //
-//  Finishing every dot on the host and computing alpha,  beta
+//  Finishing every dot on the host and computing alpha,
+//  beta
 //  and the residual there is a few hundred flops against
 //  1e6--1e7 device flops -- noise for speed,  but it would
-//  break the invariant:  the host DISPATCHES a step and never
-//  computes in it.  The host therefore reads ( res, ok ) once
-//  per iteration,  and `res` is a scalar a step is allowed to
+//  break the invariant: the host DISPATCHES a step and
+//  never
+//  computes in it. The host therefore reads ( res, ok )
+//  once
+//  per iteration, and `res` is a scalar a step is allowed
+//  to
 //  read back.
 //
 //  Every op below runs in ONE thread (`real_one_k`).
@@ -296,8 +272,9 @@ struct cg_om_t
     const float_t * p_lam;
     float_t       * p_om;
 
-    //  omega = 2 / ( 1.35 lam ):  the highest mode is damped
-    //  by | 1 - omega lam | = 0.48,  and the 35% margin keeps
+    //  omega = 2 / ( 1.35 lam ): the highest mode is damped
+    //  by | 1 - omega lam | = 0.48, and the 35% margin
+    //  keeps
     //  the sweep stable even if lam is under-estimated by a
     //  tenth ( a factor 1.78 lam diverges once lam is
     //  under-estimated by 12% ).
@@ -311,10 +288,13 @@ struct cg_om_t
 };
 
 ////////////////////////////////////////////////////////////
-//  The power iteration that estimates lam_max( D^-1 A ),  on
-//  the device.  An ALL-ONES start is ( nearly ) the smoothest
-//  vector there is,  so its iterates never leave the bottom of
-//  the spectrum and lam comes out near lam_min -- too large a
+//  The power iteration that estimates lam_max( D^-1 A ), on
+//  the device. An ALL-ONES start is ( nearly ) the
+//  smoothest
+//  vector there is, so its iterates never leave the bottom
+//  of
+//  the spectrum and lam comes out near lam_min -- too large
+//  a
 //  damping factor,  and the sweep diverges on a long axis.
 //  Alternating has half of its energy in the highest mode.
 
@@ -325,7 +305,7 @@ struct lam_start_t
 
     __device__ void apply( const int & i ) const
     {
-        p_v[ i ] = ( i % 2 == 0 ) ? float_t( 1. ) : float_t( -1. );
+        p_v[ i ] = ( ( i & 1 ) == 0 ) ? float_t( 1. ) : float_t( -1. );
         return;
     };
 
@@ -389,7 +369,7 @@ struct diag_inv_t
 
 ////////////////////////////////////////////////////////////
 //  The matrix-free apply on a DENSE-BLOCK level:  gather /
-//  multiply / scatter,  with the twelve by twelve block read
+//  multiply / scatter, with the twelve by twelve block read
 //  from `p_ab` instead of the cell block.
 struct mf_blk_t
 {
@@ -402,9 +382,10 @@ struct mf_blk_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+                int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ];
         c.cell_edges( i, ge );
         const float_t * ab = p_ab + ic * 144;
@@ -451,9 +432,10 @@ struct blk_blk_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+                int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ];
         c.cell_edges( i, ge );
         const float_t * ab = p_ab + ic * 144;
@@ -465,15 +447,10 @@ struct blk_blk_t
             for( int q = 0; q < 12; ++ q )
             {
                 const bool live_q = p_keep[ ge[ q ] ] != 0;
-                //  A coarse block is SINGULAR along the local edges the
-                //  compaction dropped:  their prolongation column does
-                //  not exist,  so the whole row and column of the
-                //  aggregated block is zero.  Those dofs get no
-                //  correction anyway ( the scatter below skips them ),
-                //  so give them a unit row instead of a zero pivot --
-                //  otherwise the Cholesky returns inf and the whole
-                //  level's preconditioner turns into NaN ( the polar
-                //  axis is where this shows ).
+                //  Dropped local edges make the coarse
+                //  block singular; give
+                //  them a unit row ( not a zero pivot ) so
+                //  Cholesky stays finite.
                 L[ r ][ q ] = ( live_r && live_q ) ? ab[ r * 12 + q ]
                                                    : float_t( 0. );
             }
@@ -530,10 +507,11 @@ struct blk_blk_t
             const int g = ge[ e ];
             if( p_keep[ g ] != 0 )
             {
-                //  ACCUMULATE ( the cell blocks overlap ),  then
-                //  divide by the number of contributions --
-                //  `blk_scale_t` below.  A plain store would make
-                //  the answer depend on the thread order.
+                //  Accumulate the overlapping cell blocks,
+                //  then divide by the
+                //  contribution count ( blk_scale_t ): a
+                //  plain store would
+                //  depend on thread order.
                 atomicAdd( & p_x[ p_comp[ g ] ], y[ e ] );
             }
         }
@@ -569,9 +547,10 @@ struct resid_fix_t
 ////////////////////////////////////////////////////////////
 //  The edge field -> compact vector gather ( level 0 ).
 //
-//  This is `reduce_rhs` without the host:  it reads the edge
+//  This is `reduce_rhs` without the host: it reads the edge
 //  1-form out of the block's `a` field directly,  so a step
-//  never has to bring `v.a` back to the host to build `a_raw`
+//  never has to bring `v.a` back to the host to build
+//  `a_raw`
 //  ( a dropped dof takes its right-hand side with it,  and
 //  `p_comp < 0` is exactly that ).
 struct gather_a_t
@@ -603,8 +582,10 @@ struct gather_a_t
 
 
 ////////////////////////////////////////////////////////////
-//  The compact vector -> edge field scatter ( level 0 ),  and
-//  the uncompacted copy the representation bridge eats ( level
+//  The compact vector -> edge field scatter ( level 0 ),
+//  and
+//  the uncompacted copy the representation bridge eats (
+//  level
 //  0's `x_raw` ).
 struct expand_a_t
 {
@@ -644,6 +625,32 @@ struct expand_a_t
 //  and out.
 struct mf_t;
 
+//  The unknowns a mesh of blocks shares.  A block alone
+//  sees one unknown per edge it holds,  and an edge on a
+//  block face is held by every block beside it:  the row
+//  of that edge is split between them.  With a `sync_t`
+//  set on the hierarchy of a block,  the inverse diagonal
+//  of a sweep is replaced,  at those unknowns,  by its sum
+//  over the holders,  and a vector can be divided among
+//  them.  The residual of a sweep is summed over the
+//  holders by the mesh ( multiblock/face_sync.h ) between
+//  `cycle_resid` and `cycle_update`,  so the sweep of a
+//  block is one step of a cycle over the mesh.
+//  `scale` divides a vector of a block,  at those
+//  unknowns,  by the number of holders:  a cycle starts
+//  from the residual of the mesh,  which a block takes in
+//  part,  and it ends with the correction of the mesh,  of
+//  which a block hands on its part.  The residual a block
+//  hands to a coarser level is not touched:  the levels
+//  sum it themselves.
+struct sync_t
+{
+    virtual void diag_sync( mf_t & m, const int & l ) = 0;
+    virtual void scale
+        ( mf_t & m, const int & l, float_t * p_v ) = 0;
+    virtual ~sync_t(  ) { };
+};
+
 //  The apply / preconditioner pair the device PCG is
 //  templated on:  an operator at a level,  and the V-cycle
 //  as its preconditioner.
@@ -670,62 +677,71 @@ struct mf_pre_t
 
 struct mf_t
 {
-    device::base_t *          dev { nullptr };
-    int                     n_lvl { 0 };
-    int                  n_th_lim { 256 };
-    int                     n_blk { 32 };   // FIXED ( determinism )
-    int                  n_smooth { 2 };
+    device::base_t *          dev;
+    int                     n_lvl;
+    real_vec_t                 vec;
+    int                        dbg;
+    //  The sweeps of a side of a level:  the V-cycle is
+    //  V( n_smooth, n_smooth ).
+    int                  n_smooth;
     //  The COARSEST level's nested PCG:  cap and tolerance.
     //  That solve only conditions the V-cycle -- it never
-    //  changes the outer answer -- so a tight tolerance buys
-    //  nothing.  A cap of 1 conditions about as well as 2 or 10
-    //  for a fraction of the step;  2 is the shipped default,
-    //  the second iteration left as a margin for meshes whose
+    //  changes the outer answer -- so a tight tolerance
+    //  buys
+    //  nothing. A cap of 1 conditions about as well as 2 or
+    //  10
+    //  for a fraction of the step; 2 is the shipped
+    //  default,
+    //  the second iteration left as a margin for meshes
+    //  whose
     //  coarse level is less benign.  Both are knobs under
-    //  [nonideal] ( ee_coarse_iter / ee_coarse_tol ) because the
-    //  right cap is a property of the mesh,  not of the method.
-    int              coarse_iter { 2 };
-    float_t          coarse_tol { float_t( 1e-10 ) };
-    //  Diagnostics only ( printed when MF_COARSE_STATS is in
-    //  the environment ):  the V-cycles of the last solve,  and
-    //  the iterations the coarsest nested PCG spent in them.
+    //  [nonideal] ( ee_coarse_iter / ee_coarse_tol )
+    //  because the
+    //  right cap is a property of the mesh, not of the
+    //  method.
+    int              coarse_iter;
+    float_t          coarse_tol;
+    //  Diagnostics only ( printed when dbg carries the bit
+    //  ):
+    //  the V-cycles of the last solve,  and
+    //  the iterations the coarsest nested PCG spent in
+    //  them.
     //  That solve is cold started per cycle,  so the second
-    //  count is the price of the nested loop rather than of the
+    //  count is the price of the nested loop rather than of
+    //  the
     //  outer iteration.
-    long long              n_vcyc { 0 };
-    long long          n_coarse_it { 0 };
-    float_t                    dt { 0. };
-    const cell_blk_t *     p_blk0 { nullptr };
-    int                    n_edge0 { 0 };
-    float_t *              p_part { nullptr };
-    float_t *             p_xraw0 { nullptr };
-    //  The iteration's scalars live on the device:  row 0 is
-    //  the outer solve,  row 1 the coarse solve one level down
+    int              n_vcyc;
+    int          n_coarse_it;
+    float_t                    dt;
+    const cell_blk_t *     p_blk0;
+    //  Level 0 as a coarse level:  its operator is the
+    //  dense per-cell blocks of `lv[ 0 ].p_ablk`, which the
+    //  owner refills,  not the cell blocks of a step.  The
+    //  coarse grid over the blocks of a mesh
+    //  ( multiblock/coarse_grid.h ) is such a hierarchy:
+    //  its
+    //  level 0 holds the coarsest levels of the blocks.
+    bool                    dense0;
+    //  The unknowns shared with the other blocks of the
+    //  mesh;  null for a block that is the whole mesh.
+    sync_t *                  sync;
+    int                    n_edge0;
+    float_t *              p_part;
+    float_t *             p_xraw0;
+    //  The iteration's scalars live on the device: row 0 is
+    //  the outer solve, row 1 the coarse solve one level
+    //  down
     //  ( the two nest,  so they cannot share a slot ).
-    //  0 rz,  1 rn,  2 al,  3 be,  4 rr,  5 b2 ( then b2s ),
+    //  0 rz, 1 rn, 2 al, 3 be, 4 rr, 5 b2 ( then b2s ),
     //  6 ok,  7 res.
     float_t *         p_sc[ 2 ][ 8 ];
-    //  PCG scratch.  Row 0 serves the outer solve,  row 1 the
-    //  coarse solve one level down,  so a V-cycle inside the
+    //  PCG scratch. Row 0 serves the outer solve, row 1 the
+    //  coarse solve one level down, so a V-cycle inside the
     //  outer PCG cannot clobber its parent's vectors.
     float_t *         p_scr[ 2 ][ 3 ];
     std::vector< mf_lvl_t >      lv;
 
-    mf_t(  )
-    {
-        for( int i = 0; i < 2; ++ i )
-        {
-            for( int j = 0; j < 3; ++ j )
-            {
-                p_scr[ i ][ j ] = nullptr;
-            }
-            for( int j = 0; j < 8; ++ j )
-            {
-                p_sc[ i ][ j ] = nullptr;
-            }
-        }
-        return;
-    };
+    mf_t(  );
 
     mf_t( const mf_t & ) = delete;
     mf_t & operator = ( const mf_t & ) = delete;
@@ -744,7 +760,7 @@ struct mf_t
     ////  setup  ////
 
     //  Collect the topology of the assembled hierarchy the
-    //  host just built,  then let the host hierarchy go:  the
+    //  host just built, then let the host hierarchy go: the
     //  production path answers from the device state alone.
     __host__ void build( device::base_t & dev_,
                          const hier_t & h,
@@ -758,6 +774,13 @@ struct mf_t
     //  ( `dt` is only needed at level 0 ).
     __host__ void refill( const cell_blk_t * p_blk,
                           const float_t & dt_ );
+
+    //  The aggregation, the diagonal and the damping factor
+    //  of every coarse level,  from the level below:  what
+    //  `refill` does once level 0 is in place.  A `dense0`
+    //  hierarchy takes it after its owner has refilled
+    //  level 0.
+    __host__ void refill_coarse(  );
 
     __host__ void rhs_m1
     ( const float_t * p_a,  float_t * p_b ) const;
@@ -794,8 +817,10 @@ struct mf_t
                          const float_t * p_b,
                          float_t * p_r ) const;
 
-    //  THE one host read of a solve:  `res` ( slot 7 ) and the
-    //  curvature flag ( slot 6 ) of the given nesting depth.
+    //  THE one host read of a solve: `res` ( slot 7 ) and
+    //  the
+    //  curvature flag ( slot 6 ) of the given nesting
+    //  depth.
     __host__ float_t _read_res( const int & depth ) const;
 
     //  One V-cycle in place on the level's `p_x` / `p_b`
@@ -804,6 +829,28 @@ struct mf_t
 
     __host__ const float_t * cycle_apply( const int & l,
                                           const float_t * p_r );
+
+    //  The steps of one block in a V-cycle over a mesh of
+    //  blocks,  which runs level by level and sweep by
+    //  sweep over its blocks ( multiblock/global_solve.h ),
+    //  so that a sweep sums the partial residuals of every
+    //  block before any of them moves.  On the level's own
+    //  vectors:  `cycle_start` takes the right-hand side of
+    //  level `l` and zeroes the iterate;  `cycle_resid` is
+    //  the partial residual of the iterate,  which the
+    //  mesh sums between it and `cycle_update`,  one damped
+    //  Jacobi sweep;  `cycle_restrict` hands the residual
+    //  to level `l + 1`;  `cycle_prolong` adds the
+    //  correction of level `l + 1` to the iterate;
+    //  `cycle_end` returns the iterate.  The coarsest
+    //  solve is the grid's ( multiblock/coarse_grid.h ).
+    __host__ void cycle_start
+        ( const int & l, const float_t * p_r );
+    __host__ void cycle_resid( const int & l );
+    __host__ void cycle_update( const int & l );
+    __host__ void cycle_restrict( const int & l );
+    __host__ void cycle_prolong( const int & l );
+    __host__ const float_t * cycle_end( const int & l );
 
     __host__ pcg_stat_t pcg( const int & l,
                              const bool & cycle,
@@ -834,11 +881,4 @@ struct mf_t
 };
 
 ////////////////////////////////////////////////////////////
-//  Count,  per compact dof of a level,  how many cells touch
-//  it:  the divisor of a block-Jacobi sweep.  A topology
-//  invariant ( it does not see dt ),  so it is built once.
-__host__ std::vector< int > mf_cnt
-( const cplx_t & c,  const std::vector< int > & keep,
-  const std::vector< int > & comp,  const int & n_compact );
-
 };  // namespace edge_mg

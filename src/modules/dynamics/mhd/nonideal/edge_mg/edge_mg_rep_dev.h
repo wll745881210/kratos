@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include "../../../../../utilities/mapping/mapping.h"
 #include <cstddef>
 #include <tuple>
 #include <vector>
@@ -9,54 +10,17 @@
 #include "edge_mg_data.h"
 #include "edge_mg_dev_vec.h"
 
-//  the __global__ layer of this file lives in the kernels/ subdirectory here.
+//  the __global__ layer of this file lives in the kernels/
+//  subdirectory here.
 #include "kernels/ni_ie_kernels.h"
 
-////////////////////////////////////////////////////////////
-//  The DEVICE "representation out" of one implicit edge
-//  step:
-//
-//      rep = M2^-1 M12^T a
-//
-//  Assembling the face mass M2 as a CSR matrix would read the
-//  edge state back to the host and solve there; instead three
-//  kernels and a device CG do the whole chain:
-//
-//    (1) rhs    rep = M12^T a     edge -> face,  atomicAdd,
-//                                 degenerate faces get 0
-//    (2) matvec y = M2 x          6x6 block gather per cell,
-//                                 skip degenerate rows AND
-//                                 columns, atomicAdd scatter,
-//                                 then an identity row for the
-//                                 dropped faces ( mask kernel )
-//    (3) pre    z = M2^-1 r       6x6 per-cell block Cholesky
-//                                 ( the SAME skip rule ), one
-//                                 block-Jacobi sweep: accumulate
-//                                 with atomicAdd and divide by
-//                                 the per-face cell count
-//
-//  Why M2 is never assembled: it is a 6x6 block per cell, so
-//  the operator is one gather + one scatter per cell. The
-//  assembled CSR of the host path is ( for this operator ) a
-//  copy of the same numbers with a row index -- the face
-//  mass is always read in place.
-//
-//  THE TWO RULES THIS FILE MUST NOT BREAK:
-//
-//  * a dropped face DOF carries an identity row, so
-//    its right-hand side MUST be zero, or the row reads
-//    `a = 0 + rhs`. `rep_rhs_op_t` skips the degenerate rows;
-//    nothing else may drive them.
-//  * the scatter ACCUMULATES ( atomicAdd ) and is
-//    normalised afterwards ( `rep_scale_op_t` ). A plain
-//    store would make the preconditioner depend on the thread
-//    order.
-//
-//  The 6x6 blocks are the per-cell ones -- a face is shared
-//  by up to two cells, so ( exactly as for the 12x12 block
-//  Jacobi of `blk_solve_t` ) the block-Jacobi solve of the
-//  assembled operator is "sum of the per-cell solves / number
-//  of contributions", and the count is a topology invariant.
+//  The device representation-out:  rep = M2^-1 M12^T a,  by
+//  three kernels and a device CG ( no host chain ). M2 is
+//  never
+//  assembled:  a 6x6 block per cell,  gather + scatter.  A
+//  dropped face carries an identity row ( its rhs must be
+//  zero );
+//  the scatter accumulates and is normalised after.
 
 namespace mhd_ee::ni::edge_mg
 {
@@ -67,9 +31,12 @@ using type::idx_t;
 
 ////////////////////////////////////////////////////////////
 //  Setup once per ( block, topology ):  the degenerate-face
-//  mask, the per-face cell count, and the CG workspace. Every
+//  mask, the per-face cell count, and the CG workspace.
+//  Every
 //  one of those is a topology invariant -- nothing changes
 //  with dt, eta or the state.
+struct rep_solve_stat_t;
+
 struct rep_dev_t
 {
     ////////// Data //////////
@@ -86,23 +53,60 @@ struct rep_dev_t
     float_t *      p_p { nullptr };   //  n_face : the direction
     float_t *     p_ap { nullptr };   //  n_face : M2 times the direction
     float_t *   p_part { nullptr };   //  n_blk  : the dot partials
-    //  the CG's scalars in ONE 8-float allocation:  rz / rn /
-    //  al / be / rr ( also pAp ) / b2s / ok / res.  Same layout
-    //  as `mf_t::p_sc`,  so the host reads ONE 8-float copy per
+    //  the CG's scalars in ONE 8-float allocation: rz / rn
+    //  /
+    //  al / be / rr ( also pAp ) / b2s / ok / res. Same
+    //  layout
+    //  as `mf_t::p_sc`, so the host reads ONE 8-float copy
+    //  per
     //  iteration and computes nothing.
     float_t *     p_sc { nullptr };
-    int          n_blk { 32 };        //  FIXED, not a knob ( determinism )
-    int           n_th { 256 };       //  the launch thread limit
+    real_vec_t   vec;
+    int          dbg { 0 };
+    ////////// Functions //////////
+    __host__ void free( device::base_t & dev );
+    __host__ void setup( device::base_t & dev, const cplx_t & c );
+    __host__ void ensure
+    ( device::base_t & dev, const cplx_t & c, const int & n_th_lim );
+    __host__ void rhs
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float2_t * p_a );
+    __host__ void matvec
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float_t * p_x,
+      float_t * p_y ) const;
+    __host__ const float_t * pre
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float_t * p_r ) const;
+    __host__ rep_solve_stat_t solve
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, float_t * p_rep,
+      const float_t * p_x0, const float_t & tol, const int & it_max ) const;
+    __host__ void represent
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float2_t * p_a,
+      float_t * p_rep, const float_t & tol, const int & it_max,
+      int & it, float_t & res, const int & n_th_lim,
+      const float_t * p_x0 = nullptr );
+    __host__ void rhs_raw
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float_t * p_a );
+    __host__ void represent_raw
+    ( device::base_t & dev, const cplx_t & c,
+      const cell_blk_t * p_blk, const float_t * p_a,
+      float_t * p_rep, const float_t & tol, const int & it_max,
+      int & it, float_t & res, const int & n_th_lim,
+      const float_t * p_x0 = nullptr );
 };
 
 ////////////////////////////////////////////////////////////
 //  (1) rhs   r += M12^T a    ( edges -> faces )
 //
 //  Same gathering as the other M12^T products,  but the
-//  output is a SCALAR array:  the caller hands in the float2
+//  output is a SCALAR array: the caller hands in the float2
 //  convention `a2[ e ] = float2( a[ e ] )`,  and only the
 //  real part is read.  Degenerate faces are SKIPPED -- a
-//  dropped DOF owns an identity row,  so its right-hand side
+//  dropped DOF owns an identity row, so its right-hand side
 //  has to be zero,  not "whatever the source scattered into
 //  it".
 struct rep_rhs_op_t
@@ -115,9 +119,10 @@ struct rep_rhs_op_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ], gf[ 6 ];
         c.cell_edges( i, ge );
         c.cell_faces( i, gf );
@@ -142,10 +147,12 @@ struct rep_rhs_op_t
 ////////////////////////////////////////////////////////////
 //  (2a) y += M2 x     ( the face mass,  6x6 block a cell )
 //
-//  Rows AND columns of a degenerate face are skipped,  so the
-//  dropped face is decoupled in BOTH directions:  no live row
+//  Rows AND columns of a degenerate face are skipped, so
+//  the
+//  dropped face is decoupled in BOTH directions: no live
+//  row
 //  reads it and its own row receives nothing.  The identity
-//  row is added by the mask kernel below,  in ONE place,  so
+//  row is added by the mask kernel below, in ONE place, so
 //  the operator has exactly the assembled face-mass action.
 struct rep_mv_op_t
 {
@@ -157,9 +164,10 @@ struct rep_mv_op_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int gf[ 6 ];
         c.cell_faces( i, gf );
         for( int f = 0; f < 6; ++ f )
@@ -177,7 +185,8 @@ struct rep_mv_op_t
                 }
                 s += p_blk[ ic ].m2[ f * 6 + f2 ] * p_x[ gf[ f2 ] ];
             }
-            //  ACCUMULATE:  a face belongs to up to two cells
+            //  ACCUMULATE: a face belongs to up to two
+            //  cells
             atomicAdd( & p_y[ gf[ f ] ], s );
         }
         return;
@@ -192,7 +201,8 @@ struct rep_mv_op_t
 //  This is the `( f, f, 1 )` triplet of the assembled face
 //  mass.  It is a separate kernel because it touches the
 //  OPERATOR,  not a cell,  and because a mask applied after
-//  the accumulation is exactly equivalent to the identity row
+//  the accumulation is exactly equivalent to the identity
+//  row
 //  ( no cell scatters into a degenerate row ).
 struct rep_mask_op_t
 {
@@ -213,12 +223,14 @@ struct rep_mask_op_t
 ////////////////////////////////////////////////////////////
 //  (3a) the 6x6 block-Jacobi preconditioner
 //
-//  Per cell:  take the m x m sub-block of `m2` over the LIVE
+//  Per cell: take the m x m sub-block of `m2` over the LIVE
 //  local faces ( m = 6 unless the cell touches the polar
 //  ring,  where it is 5 -- the same skip rule the assembled
-//  face mass uses ),  Cholesky,  solve for the gathered residual,  and
+//  face mass uses ), Cholesky, solve for the gathered
+//  residual, and
 //  accumulate.  m is read at run time from the mask;  the
-//  storage is the fixed 6x6 of `m2`,  which is what makes the
+//  storage is the fixed 6x6 of `m2`, which is what makes
+//  the
 //  kernel branch-free in its arrays.
 struct rep_blk_op_t
 {
@@ -230,9 +242,10 @@ struct rep_blk_op_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int gf[ 6 ], lf[ 6 ];
         c.cell_faces( i, gf );
         int m( 0 );
@@ -248,7 +261,8 @@ struct rep_blk_op_t
         {
             return;
         }
-        //  the sub-block,  row-major in a 6-wide buffer so the
+        //  the sub-block, row-major in a 6-wide buffer so
+        //  the
         //  Cholesky loop bounds stay static
         float_t L[ 36 ];
         for( int a = 0; a < m; ++ a )
@@ -259,8 +273,9 @@ struct rep_blk_op_t
             }
         }
         //  in-place Cholesky,  lower triangle ( SPD:  the
-        //  block is a mass matrix ).  A non-positive pivot is
-        //  a bug,  and it surfaces as a NaN in the solution.
+        //  block is a mass matrix ). A non-positive pivot
+        //  is
+        //  a bug, and it surfaces as a NaN in the solution.
         for( int a = 0; a < m; ++ a )
         {
             for( int b = 0; b <= a; ++ b )
@@ -315,8 +330,10 @@ struct rep_blk_op_t
 //                                        inverse is the
 //                                        identity )
 //
-//  cnt is `Sigma_cells 1` over the LIVE local rows,  i.e. the
-//  number of per-cell blocks that wrote the face. It cannot be
+//  cnt is `Sigma_cells 1` over the LIVE local rows, i.e.
+//  the
+//  number of per-cell blocks that wrote the face. It cannot
+//  be
 //  zero for a live face and it is zero for every degenerate
 //  one,  so the two cases are exactly "assembled" and
 //  "identity row".
@@ -342,57 +359,51 @@ struct rep_scale_op_t
 ////////////////////////////////////////////////////////////
 //  Host entries
 
-__host__ void rep_dev_free
-( device::base_t & dev, rep_dev_t & st );
 
-//  Setup ONCE per topology. `rep_dev_ensure` ( below ) calls
-//  it lazily, so a caller may hand over a default-constructed
+//  Setup ONCE per topology. `rep_dev_ensure` ( below )
+//  calls
+//  it lazily, so a caller may hand over a
+//  default-constructed
 //  state.
-__host__ void rep_dev_setup
-( device::base_t & dev, const cplx_t & c, rep_dev_t & st );
 
 //  The lazy variant:  a state from another topology ( or a
 //  fresh default-constructed one ) is rebuilt. This is what
-//  lets the driver call the entry point once per step without
+//  lets the driver call the entry point once per step
+//  without
 //  a setup call of its own.
-__host__ void rep_dev_ensure
-( device::base_t & dev, const cplx_t & c, rep_dev_t & st,
-  const int & n_th_lim );
 
 //  (1) rhs = M12^T a,  degenerate faces zero
-__host__ void rep_dev_rhs
-( device::base_t & dev, const cplx_t & c, rep_dev_t & st,
-  const cell_blk_t * p_blk, const float2_t * p_a );
 
-//  (2) y = M2 x,  with the identity row of every dropped face
-__host__ void rep_dev_matvec
-( device::base_t & dev, const cplx_t & c, const rep_dev_t & st,
-  const cell_blk_t * p_blk, const float_t * p_x,
-  float_t * p_y );
+//  (2) y = M2 x, with the identity row of every dropped
+//  face
 
 //  (3) z = M^-1 r,  z is the state's own scratch and stays
 //  valid until the next call
-__host__ const float_t * rep_dev_pre
-( device::base_t & dev, const cplx_t & c, const rep_dev_t & st,
-  const cell_blk_t * p_blk, const float_t * p_r );
 
 ////////////////////////////////////////////////////////////
 //  (4) the device CG.
 //
 //  Every scalar of the iteration -- the b2 guard,  alpha
-//  ( with a curvature-breakdown flag ),  beta,  the residual
+//  ( with a curvature-breakdown flag ), beta, the residual
 //  -- is computed ON THE DEVICE by one-thread kernels,  and
-//  every vector update reads its coefficient from the device.
-//  The host's part of an iteration is ONE 8-float copy ( `res`
+//  every vector update reads its coefficient from the
+//  device.
+//  The host's part of an iteration is ONE 8-float copy (
+//  `res`
 //  for the loop test,  `ok` for the breakdown ) plus the
-//  launches:  it DISPATCHES and does not compute.  `mf_t::pcg`
+//  launches: it DISPATCHES and does not compute.
+//  `mf_t::pcg`
 //  in
-//  `edge_mg_mf.h` has the same shape on the same slot layout.
+//  `edge_mg_mf.h` has the same shape on the same slot
+//  layout.
 //
-//  The cold path ( `p_x0 == nullptr` ) starts from x = 0,  r =
-//  b.  The warm path copies `p_x0`,  forms A x into `p_r` and
-//  flips it into b - A x,  which saves a couple of iterations:
-//  the face state of a step is a good guess for the next one.
+//  The cold path ( `p_x0 == nullptr` ) starts from x = 0, r
+//  =
+//  b. The warm path copies `p_x0`, forms A x into `p_r` and
+//  flips it into b - A x, which saves a couple of
+//  iterations:
+//  the face state of a step is a good guess for the next
+//  one.
 struct rep_resid_op_t
 {
     const float_t * p_rhs;
@@ -411,10 +422,6 @@ struct rep_solve_stat_t
     float_t   res { 0. };
 };
 
-__host__ rep_solve_stat_t rep_dev_solve
-( device::base_t & dev, const cplx_t & c, const rep_dev_t & st,
-  const cell_blk_t * p_blk, float_t * p_rep,
-  const float_t * p_x0, const float_t & tol, const int & it_max );
 
 ////////////////////////////////////////////////////////////
 //  THE ENTRY POINT the implicit step calls:
@@ -424,26 +431,26 @@ __host__ rep_solve_stat_t rep_dev_solve
 //  `p_a` is the device edge array in the FLOAT2 convention
 //  (`a2[e] = float2(a[e])`;  only the real part is read),
 //  `p_rep` is `c.n_face` floats on the device,  and
-//  `st` is set up lazily on the first call. `it` / `res` are
+//  `st` is set up lazily on the first call. `it` / `res`
+//  are
 //  the CG statistics ( the RECURSIVE residual,  as the
 //  iteration reports it ).
-__host__ void ni_ie_represent_dev
-( device::base_t & dev, const cplx_t & c,
-  const cell_blk_t * p_blk, const float2_t * p_a, rep_dev_t & st,
-  float_t * p_rep, const float_t & tol, const int & it_max,
-  int & it, float_t & res, const int & n_th_lim,
-  const float_t * p_x0 = nullptr );
 
 ////////////////////////////////////////////////////////////
 //  The RAW variant of the bridge:  `p_a` is indexed by
 //  GLOBAL EDGE id and holds one float_t each.
 //
 //  The float2 entry point takes an edge array in which
-//  `a2[e] = float2(a[e])` has been materialised.  A device step
-//  has no such array and no reason to make one:  `mf_t::expand`
-//  already writes the raw per-edge values (`p_xraw0`),  and the
-//  bridge only ever reads the real part.  So this variant takes
-//  that array directly -- same rhs,  same operator,  same solve.
+//  `a2[e] = float2(a[e])` has been materialised. A device
+//  step
+//  has no such array and no reason to make one:
+//  `mf_t::expand`
+//  already writes the raw per-edge values (`p_xraw0`), and
+//  the
+//  bridge only ever reads the real part. So this variant
+//  takes
+//  that array directly -- same rhs, same operator, same
+//  solve.
 
 struct rep_rhs_raw_op_t
 {
@@ -455,9 +462,10 @@ struct rep_rhs_raw_op_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ], gf[ 6 ];
         c.cell_edges( i, ge );
         c.cell_faces( i, gf );
@@ -482,15 +490,6 @@ struct rep_rhs_raw_op_t
     resource( const int & n_th_lim ) const;
 };
 
-__host__ void rep_dev_rhs_raw
-( device::base_t & dev, const cplx_t & c, rep_dev_t & st,
-  const cell_blk_t * p_blk, const float_t * p_a );
 
-__host__ void ni_ie_represent_dev_raw
-( device::base_t & dev, const cplx_t & c,
-  const cell_blk_t * p_blk, const float_t * p_a, rep_dev_t & st,
-  float_t * p_rep, const float_t & tol, const int & it_max,
-  int & it, float_t & res, const int & n_th_lim,
-  const float_t * p_x0 = nullptr );
 
 };  // namespace mhd_ee::ni::edge_mg

@@ -1,4 +1,5 @@
 #include "edge_mg_mf.h"
+#include "../../../../../utilities/mapping/mapping.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,6 +23,34 @@
 
 namespace mhd_ee::ni::edge_mg
 {
+
+mf_t::mf_t(  )
+{
+    dev = nullptr;
+    n_lvl = 0;
+    n_smooth = 16;
+    coarse_iter = 2;
+    coarse_tol = float_t( 1e-10 );
+    n_vcyc = 0;
+    n_coarse_it = 0;
+    dt = 0.;
+    p_blk0 = nullptr;
+    dense0 = false;
+    sync = nullptr;
+    n_edge0 = 0;
+    p_part = nullptr;
+    p_xraw0 = nullptr;
+    dbg = 0;
+    for( int i = 0; i < 2; ++ i )
+    {
+        for( int j = 0; j < 3; ++ j )
+            p_scr[ i ][ j ] = nullptr;
+        for( int j = 0; j < 8; ++ j )
+            p_sc[ i ][ j ] = nullptr;
+    }
+    return;
+};
+
 
 __host__ std::tuple< dim3, dim3, int >
 blk_agg_t::resource( const int & n_th_lim ) const
@@ -160,40 +189,19 @@ __host__ const float_t * mf_pre_t::apply( const float_t * p_r ) const
 };
 
 ////////////////////////////////////////////////////////////
-//  Count,  per compact dof of a level,  how many cells touch
+//  Count, per compact dof of a level, how many cells touch
 //  it:  the divisor of a block-Jacobi sweep.  A topology
 //  invariant ( it does not see dt ),  so it is built once.
-__host__ std::vector< int > mf_cnt
-( const cplx_t & c,  const std::vector< int > & keep,
-  const std::vector< int > & comp,  const int & n_compact )
-{
-    std::vector< int > cnt( size_t( n_compact ), 0 );
-    for( int ic = 0; ic < c.n_cell; ++ ic )
-    {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
-        int ge[ 12 ];
-        c.cell_edges( i, ge );
-        for( int e = 0; e < 12; ++ e )
-        {
-            const int g = ge[ e ];
-            if( keep[ g ] != 0 && comp[ g ] >= 0 )
-            {
-                cnt[ size_t( comp[ g ] ) ] += 1;
-            }
-        }
-    }
-    return cnt;
-};
+
 
 ////////////////////////////////////////////////////////////
-//  The aggregation plan of level `l`,  read off the P CSR of
+//  The aggregation plan of level `l`, read off the P CSR of
 //  level `l - 1`.
 //
 //  Everything is derived from the ACTUAL prolongation rows,
 //  not from a second reading of the weight rules:  a
-//  re-derivation could disagree with P and the block structure
+//  re-derivation could disagree with P and the block
+//  structure
 //  would be wrong where nothing looks.
 __host__ void mf_t::_plan
 ( const int & l,  const std::vector< int > & keep_f,
@@ -205,7 +213,8 @@ __host__ void mf_t::_plan
     for( int a = 0; a < 3; ++ a )
     {
         //  n,  not NN:  a physical wall gives NN = n + 1 at
-        //  both levels,  so the 2:1 relation only holds for the
+        //  both levels, so the 2:1 relation only holds for
+        //  the
         //  cell counts ( the extra node is the wall ).
         if( cc.n[ a ] == cf.n[ a ] )
         {
@@ -231,9 +240,10 @@ __host__ void mf_t::_plan
     std::vector< int > nch( size_t( n_cc ) + 1, 0 );
     for( int ic = 0; ic < n_cf; ++ ic )
     {
-        const idx_t i( ic % int( cf.n[ 0 ] ),
-                      ( ic / int( cf.n[ 0 ] ) ) % int( cf.n[ 1 ] ),
-                       ic / int( cf.n[ 0 ] * cf.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( cf.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( cf.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         idx_t pc( 0, 0, 0 );
         for( int a = 0; a < 3; ++ a )
         {
@@ -250,8 +260,10 @@ __host__ void mf_t::_plan
     }
     std::vector< int > child( size_t( n_cf ), 0 );
     std::vector< int > slot( nch.begin(  ), nch.end(  ) - 1 );
-    //  The plan rows are indexed by the SLOT ( the children are
-    //  grouped by their parent,  so the slot order is not the
+    //  The plan rows are indexed by the SLOT ( the children
+    //  are
+    //  grouped by their parent, so the slot order is not
+    //  the
     //  cell order ).  `pos` maps a fine cell to its slot.
     std::vector< int > pos( size_t( n_cf ), 0 );
     for( int ic = 0; ic < n_cf; ++ ic )
@@ -268,9 +280,10 @@ __host__ void mf_t::_plan
     for( int ic = 0; ic < n_cf; ++ ic )
     {
         const int p = par[ size_t( ic ) ];
-        idx_t ip( p % int( cc.n[ 0 ] ),
-                 ( p / int( cc.n[ 0 ] ) ) % int( cc.n[ 1 ] ),
-                  p / int( cc.n[ 0 ] * cc.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, p, int( cc.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( cc.n[ 1 ] ) );
+        idx_t ip( r0, r1, q1 );
         int ge_c[ 12 ];
         cc.cell_edges( ip, ge_c );
         int col[ 12 ];
@@ -278,9 +291,10 @@ __host__ void mf_t::_plan
         {
             col[ E ] = comp_c[ size_t( ge_c[ E ] ) ];
         }
-        const idx_t ii( ic % int( cf.n[ 0 ] ),
-                       ( ic / int( cf.n[ 0 ] ) ) % int( cf.n[ 1 ] ),
-                        ic / int( cf.n[ 0 ] * cf.n[ 1 ] ) );
+        int q2, r2, q3, r3;
+        utils::divmod( q2, r2, ic, int( cf.n[ 0 ] ) );
+        utils::divmod( q3, r3, q2, int( cf.n[ 1 ] ) );
+        const idx_t ii( r2, r3, q3 );
         int ge_f[ 12 ];
         cf.cell_edges( ii, ge_f );
         for( int e = 0; e < 12; ++ e )
@@ -343,7 +357,7 @@ __host__ void mf_t::build
         throw std::runtime_error( "mf_t::build: already built" );
     }
     dev = & dev_;
-    n_th_lim = n_th_lim_;
+    vec.n_th_lim = n_th_lim_;
     n_lvl = int( h.L.size(  ) );
     if( n_lvl < 1 )
     {
@@ -356,33 +370,33 @@ __host__ void mf_t::build
     {
         mf_lvl_t & lv_ = lv[ size_t( l ) ];
         const mg_lvl_t & gl = h.L[ size_t( l ) ];
-        if( gl.keep.size(  ) != size_t( gl.c.n_edge ) ||
-            gl.comp.size(  ) != size_t( gl.c.n_edge ) )
+        if( gl.dof.keep.size(  ) != size_t( gl.c.n_edge ) ||
+            gl.dof.comp.size(  ) != size_t( gl.c.n_edge ) )
         {
             throw std::runtime_error( "mf_t::build: the level numbering does "
                 "not cover every edge" );
         }
         lv_.c = gl.c;
-        lv_.n_compact = gl.n_compact;
-        n_max = std::max( n_max, gl.n_compact );
-        lv_.p_keep = _up_int( gl.keep );
-        lv_.p_comp = _up_int( gl.comp );
-        lv_.p_cnt  = _up_int( mf_cnt( gl.c, gl.keep, gl.comp,
-                                     gl.n_compact ) );
-        lv_.p_x = _alloc( gl.n_compact );
-        lv_.p_b = _alloc( gl.n_compact );
-        lv_.p_r = _alloc( gl.n_compact );
-        lv_.p_z = _alloc( gl.n_compact );
-        lv_.p_w = _alloc( gl.n_compact );
-        lv_.p_d = _alloc( gl.n_compact );
-        lv_.p_inv = _alloc( gl.n_compact );
+        lv_.n_compact = gl.dof.n_compact;
+        n_max = std::max( n_max, gl.dof.n_compact );
+        lv_.p_keep = _up_int( gl.dof.keep );
+        lv_.p_comp = _up_int( gl.dof.comp );
+        lv_.p_cnt  = _up_int( gl.dof.cnt( gl.c ) );
+        lv_.p_x = _alloc( gl.dof.n_compact );
+        lv_.p_b = _alloc( gl.dof.n_compact );
+        lv_.p_r = _alloc( gl.dof.n_compact );
+        lv_.p_z = _alloc( gl.dof.n_compact );
+        lv_.p_w = _alloc( gl.dof.n_compact );
+        lv_.p_d = _alloc( gl.dof.n_compact );
+        lv_.p_inv = _alloc( gl.dof.n_compact );
     }
     n_edge0 = int( lv[ 0 ].c.n_edge );
     p_xraw0 = _alloc( n_edge0 );
-    p_part = _alloc( n_blk );
+    p_part = _alloc( vec.n_blk );
     for( int i = 0; i < 2; ++ i )
     {
-        //  Eight contiguous floats per depth,  so the ONE host
+        //  Eight contiguous floats per depth, so the ONE
+        //  host
         //  read of an iteration is a single 8-scalar copy.
         p_sc[ i ][ 0 ] = _alloc( 8 );
         for( int j = 1; j < 8; ++ j )
@@ -402,21 +416,27 @@ __host__ void mf_t::build
             p_scr[ i ][ j ] = _alloc( n_max );
         }
     }
+    //  level 0 of a `dense0` hierarchy has blocks and no
+    //  plan
+    if( dense0 )
+        lv[ 0 ].p_ablk =
+            _alloc( int( lv[ 0 ].c.n_cell ) * 144 );
     //  level > 0:  blocks + the plan that builds them
     for( int l = 1; l < n_lvl; ++ l )
     {
         mf_lvl_t & lv_ = lv[ size_t( l ) ];
         lv_.p_ablk = _alloc( int( lv_.c.n_cell ) * 144 );
-        _plan( l, h.L[ size_t( l - 1 ) ].keep, h.L[ size_t( l - 1 ) ].comp,
-               h.L[ size_t( l - 1 ) ].c, h.L[ size_t( l ) ].comp,
+        _plan( l, h.L[ size_t( l - 1 ) ].dof.keep, h.L[ size_t( l - 1 ) ].dof.comp,
+               h.L[ size_t( l - 1 ) ].c, h.L[ size_t( l ) ].dof.comp,
                h.L[ size_t( l - 1 ) ].P );
     }
     //  prolongation operators,  fine rows x coarse cols
     for( int l = 0; l + 1 < n_lvl; ++ l )
     {
-        upload_csr( *( dev ), h.L[ size_t( l ) ].P, lv[ size_t( l ) ].P );
+        lv[ size_t( l ) ].P.upload( *( dev ), h.L[ size_t( l ) ].P );
     }
-    //  The outer iterate starts at zero,  so the first step is a
+    //  The outer iterate starts at zero, so the first step
+    //  is a
     //  cold solve;  every later step warm-starts from it.
     for( int l = 0; l < n_lvl; ++ l )
     {
@@ -436,6 +456,8 @@ __host__ void mf_t::free(  )
     {
         return;
     }
+    //  the tables of a mesh of blocks belong to one build
+    sync = nullptr;
     for( int l = 0; l < n_lvl; ++ l )
     {
         mf_lvl_t & lv_ = lv[ size_t( l ) ];
@@ -483,7 +505,7 @@ __host__ void mf_t::free(  )
             dev->f_free( lv_.p_om );
             lv_.p_om = nullptr;
         }
-        free_csr( *( dev ), lv_.P );
+        lv_.P.free( *( dev ) );
     }
     float_t * pt[ 7 ] = { p_part, p_xraw0 };
     for( int i = 0; i < 2; ++ i )
@@ -531,13 +553,19 @@ __host__ void mf_t::refill( const cell_blk_t * p_blk,
 {
     p_blk0 = p_blk;
     dt = dt_;
+    refill_coarse(  );
+    return;
+};
+
+__host__ void mf_t::refill_coarse(  )
+{
     for( int l = 1; l < n_lvl; ++ l )
     {
         blk_agg_t op;
         op.cc = lv[ size_t( l ) ].c;
-        if( l == 1 )
+        if( l == 1 && ! dense0 )
         {
-            op.p_blk = p_blk;
+            op.p_blk = p_blk0;
             op.dt = dt;
         }
         else
@@ -551,13 +579,16 @@ __host__ void mf_t::refill( const cell_blk_t * p_blk,
         op.p_w = ag.p_w;
         op.p_out = lv[ size_t( l ) ].p_ablk;
         op.n_cell = int( op.cc.n_cell );
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( blk_agg_k< blk_agg_t >, n_bl, n_th, s_sh, nullptr,
                      op, op.n_cell );
     }
     dev->sync_all_streams(  );
     refill_diag(  );
     lam_est(  );
+    if( sync != nullptr )
+        for( int l = 0; l < n_lvl; ++ l )
+            sync->diag_sync( *this, l );
     return;
 };
 
@@ -572,7 +603,7 @@ __host__ void mf_t::gather( const dat_3d_t< float_t > & a,
     op.p_comp = lv[ 0 ].p_comp;
     op.a      = a;
     op.p_x    = p_x;
-    const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
     dev->launch( gather_a_k< gather_a_t >, n_bl, n_th, s_sh, nullptr,
                  op, n_edge0 );
     dev->sync_all_streams(  );
@@ -589,7 +620,7 @@ __host__ void mf_t::expand( const dat_3d_t< float_t > & a,
     op.p_x    = p_x;
     op.a      = a;
     op.p_raw  = p_raw;
-    const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
     dev->launch( expand_a_k< expand_a_t >, n_bl, n_th, s_sh, nullptr,
                  op, n_edge0 );
     dev->sync_all_streams(  );
@@ -602,7 +633,7 @@ __host__ void mf_t::apply_dt( const int & l,  const float_t * p_x,
                               float_t * p_y,
                               const float_t & dt_ ) const
 {
-    if( l == 0 )
+    if( l == 0 && ! dense0 )
     {
         mf_edge_t op;
         op.c      = lv[ 0 ].c;
@@ -612,7 +643,7 @@ __host__ void mf_t::apply_dt( const int & l,  const float_t * p_x,
         op.p_x    = p_x;
         op.p_y    = p_y;
         op.dt     = dt_;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( mf_edge_k< mf_edge_t >, n_bl, n_th, s_sh, nullptr,
                      op, int( op.c.n_cell ) );
     }
@@ -625,7 +656,7 @@ __host__ void mf_t::apply_dt( const int & l,  const float_t * p_x,
         op.p_comp = lv[ size_t( l ) ].p_comp;
         op.p_x    = p_x;
         op.p_y    = p_y;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( mf_blk_k< mf_blk_t >, n_bl, n_th, s_sh, nullptr,
                      op, int( op.c.n_cell ) );
     }
@@ -655,7 +686,7 @@ __host__ void mf_t::jacobi( const int & l,  const float_t * p_r,
     const mf_lvl_t & lv_ = lv[ size_t( l ) ];
     dev->f_mset( p_z, 0, sizeof( float_t ) * size_t( lv_.n_compact ),
                  nullptr );
-    if( l == 0 )
+    if( l == 0 && ! dense0 )
     {
         blk_solve_t op;
         op.c      = lv_.c;
@@ -665,7 +696,7 @@ __host__ void mf_t::jacobi( const int & l,  const float_t * p_r,
         op.p_r    = p_r;
         op.p_x    = p_z;
         op.dt     = dt;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( blk_solve_k< blk_solve_t >, n_bl, n_th, s_sh, nullptr,
                      op, int( op.c.n_cell ) );
     }
@@ -678,7 +709,7 @@ __host__ void mf_t::jacobi( const int & l,  const float_t * p_r,
         op.p_comp = lv_.p_comp;
         op.p_r    = p_r;
         op.p_x    = p_z;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( blk_blk_k< blk_blk_t >, n_bl, n_th, s_sh, nullptr,
                      op, int( op.c.n_cell ) );
     }
@@ -686,7 +717,7 @@ __host__ void mf_t::jacobi( const int & l,  const float_t * p_r,
     sc.p_cnt = lv_.p_cnt;
     sc.p_x   = p_z;
     sc.n     = lv_.n_compact;
-    const auto [ s_bl, s_th, s_sh2 ] = sc.resource( n_th_lim );
+    const auto [ s_bl, s_th, s_sh2 ] = sc.resource( vec.n_th_lim );
     dev->launch( blk_scale_k< blk_scale_t >, s_bl, s_th, s_sh2, nullptr,
                  sc, sc.n );
     dev->sync_all_streams(  );
@@ -705,7 +736,7 @@ __host__ void mf_t::resid( const int & l,  const float_t * p_x,
     op.p_b = p_b;
     op.p_r = p_r;
     op.n   = lv_.n_compact;
-    const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
     dev->launch( resid_fix_k< resid_fix_t >, n_bl, n_th, s_sh, nullptr,
                  op, op.n );
     dev->sync_all_streams(  );
@@ -725,8 +756,9 @@ __host__ float_t mf_t::_read_res( const int & depth ) const
 //  A per-cell 12x12 block over-corrects like h^-2 here,
 //  and no fixed damping is stable across meshes.  The
 //  diagonal has a mesh-independent lam_max( D^-1 A ) of
-//  about 3.8,  so the smoother is  x += omega D^-1 ( b - A x )
-//  with  omega = 2 / ( lam_max ( 1 + 1 / 8 ) ):  the low end
+//  about 3.8, so the smoother is x += omega D^-1 ( b - A x
+//  )
+//  with omega = 2 / ( lam_max ( 1 + 1 / 8 ) ): the low end
 //  of the interval is lam_max / 8,  the usual choice for a
 //  smoothing ( not a solving ) polynomial.
 __host__ void mf_t::refill_diag(  )
@@ -738,7 +770,7 @@ __host__ void mf_t::refill_diag(  )
                      nullptr );
         blk_diag_t op;
         op.c = lv_.c;
-        if( l == 0 )
+        if( l == 0 && ! dense0 )
         {
             op.p_blk = p_blk0;
             op.dt = dt;
@@ -750,14 +782,14 @@ __host__ void mf_t::refill_diag(  )
         op.p_keep = lv_.p_keep;
         op.p_comp = lv_.p_comp;
         op.p_d = lv_.p_d;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( blk_diag_k< blk_diag_t >, n_bl, n_th, s_sh, nullptr,
                      op, int( op.c.n_cell ) );
         diag_inv_t iv;
         iv.p_d = lv_.p_d;
         iv.p_inv = lv_.p_inv;
         iv.n = lv_.n_compact;
-        const auto [ i_bl, i_th, i_sh ] = iv.resource( n_th_lim );
+        const auto [ i_bl, i_th, i_sh ] = iv.resource( vec.n_th_lim );
         dev->launch( diag_inv_k< diag_inv_t >, i_bl, i_th, i_sh, nullptr,
                      iv, iv.n );
     }
@@ -766,12 +798,13 @@ __host__ void mf_t::refill_diag(  )
 };
 
 //  lam_max( D^-1 A ) by power iteration.  D^-1 A is a
-//  similarity of an SPD matrix,  so its spectrum is real and
-//  positive and the Rayleigh quotient converges to the top of
+//  similarity of an SPD matrix, so its spectrum is real and
+//  positive and the Rayleigh quotient converges to the top
+//  of
 //  it.  TWO details that are not cosmetic:
 //
 //  ( 1 )  the START VECTOR must excite the top of the
-//  spectrum.  The all-ones start is ( nearly ) the smoothest
+//  spectrum. The all-ones start is ( nearly ) the smoothest
 //  vector there is,  so its power iterates never leave the
 //  bottom of the spectrum:  the Rayleigh quotient comes out
 //  near lam_min and the damping factor 2/( 1.125 lam ) then
@@ -797,26 +830,28 @@ __host__ void mf_t::lam_est(  )
         lam_start_t st;
         st.p_v = p_v;
         st.n   = n;
-        const auto [ n_bl, n_th, s_sh ] = st.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = st.resource( vec.n_th_lim );
         dev->launch( real_k< lam_start_t >, n_bl, n_th, s_sh, nullptr,
                      st, st.n );
         for( int it = 0; it < 24; ++ it )
         {
             dev->f_mset( p_y, 0, sizeof( float_t ) * size_t( n ), nullptr );
             apply( l, p_v, p_y );
-            real_dmul( *( dev ), lv_.p_inv, p_y, p_t, n, n_th_lim );
-            real_dot_dev( *( dev ), p_v, p_t, p_part, n, n_blk, p_num );
-            real_dot_dev( *( dev ), p_v, p_v, p_part, n, n_blk, p_den );
+            vec.dmul( *( dev ), lv_.p_inv, p_y, p_t, n );
+            vec.dot_dev( *( dev ), p_v, p_t, p_part, n, p_num );
+            vec.dot_dev( *( dev ), p_v, p_v, p_part, n, p_den );
             lam_div_t op;
             op.p_num = p_num;
             op.p_den = p_den;
             op.p_lam = lv_.p_lam;
             dev->launch( real_one_k< lam_div_t >, dim3( 1 ), dim3( 1 ),
                          0, nullptr, op );
-            real_copy( *( dev ), p_t, p_v, n, n_th_lim );
+            vec.copy( *( dev ), p_t, p_v, n );
         }
-        //  The damping factor is derived from lam on the device,
-        //  so a step never has to bring lam back.  The host copy
+        //  The damping factor is derived from lam on the
+        //  device,
+        //  so a step never has to bring lam back. The host
+        //  copy
         //  is refreshed only for the setup-time diagnostic.
         cg_om_t om;
         om.p_lam = lv_.p_lam;
@@ -834,22 +869,27 @@ __host__ void mf_t::smooth( const int & l,  const float_t * p_b,
 {
     mf_lvl_t & lv_ = lv[ size_t( l ) ];
     const int n = lv_.n_compact;
-    //  omega = 2 / ( 1.35 lam )  lives in `lv_.p_om`,  built by
-    //  `lam_est` on the device:  the host does not compute it.
-    for( int s = 0; s < n_smooth; ++ s )
-    {
-        resid( l, p_x, p_b, lv_.p_r );
-        diag_upd_t op;
-        op.p_inv = lv_.p_inv;
-        op.p_r = lv_.p_r;
-        op.p_z = lv_.p_z;
-        op.p_om = lv_.p_om;
-        op.n = n;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
-        dev->launch( diag_upd_k< diag_upd_t >, n_bl, n_th, s_sh, nullptr,
-                     op, op.n );
-        real_axpy( *( dev ), lv_.p_z, p_x, float_t( 1. ), n, n_th_lim );
-    }
+    //  ONE sweep: x += omega D^-1 ( b - A x ). The V-cycle
+    //  calls it `n_smooth` times on each side of a level,
+    //  so
+    //  `n_smooth` is the number of sweeps a side and the
+    //  cycle
+    //  is V( n_smooth, n_smooth ).
+    //  omega = 2 / ( 1.35 lam ) lives in `lv_.p_om`, built
+    //  by
+    //  `lam_est` on the device: the host does not compute
+    //  it.
+    resid( l, p_x, p_b, lv_.p_r );
+    diag_upd_t op;
+    op.p_inv = lv_.p_inv;
+    op.p_r = lv_.p_r;
+    op.p_z = lv_.p_z;
+    op.p_om = lv_.p_om;
+    op.n = n;
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
+    dev->launch( diag_upd_k< diag_upd_t >, n_bl, n_th, s_sh,
+                 nullptr, op, op.n );
+    vec.axpy( *( dev ), lv_.p_z, p_x, float_t( 1. ), n );
     dev->sync_all_streams(  );
     return;
 };
@@ -863,9 +903,10 @@ __host__ void mf_t::smooth( const int & l,  const float_t * p_b,
 //
 //  The coarsest level is solved to a tight tolerance by the
 //  same device PCG with the block-Jacobi preconditioner.
-//  A dense coarsest factorisation would be faster per solve but
+//  A dense coarsest factorisation would be faster per solve
+//  but
 //  would put the coarsest solve back on the bus;  and a
-//  preconditioner only sets the rate,  never the answer,  so
+//  preconditioner only sets the rate, never the answer, so
 //  the outer solve is unaffected by the choice.
 __host__ void mf_t::vcycle( const int & l,  float_t * p_x )
 {
@@ -895,7 +936,7 @@ __host__ void mf_t::vcycle( const int & l,  float_t * p_x )
         op.S   = lv[ l ].P;
         op.p_x = lv_.p_r;
         op.p_y = lc.p_b;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( matvec_t_k< matvec_t_t >, n_bl, n_th, s_sh, nullptr,
                      op, op.S.n );
         dev->f_mset( lc.p_w, 0, sizeof( float_t ) * size_t( lc.n_compact ),
@@ -908,7 +949,7 @@ __host__ void mf_t::vcycle( const int & l,  float_t * p_x )
         op.S   = lv_.P;
         op.p_x = lv[ size_t( l + 1 ) ].p_w;
         op.p_y = p_x;
-        const auto [ n_bl, n_th, s_sh ] = op.resource( n_th_lim );
+        const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
         dev->launch( matvec_k< matvec_add_t >, n_bl, n_th, s_sh, nullptr,
                      op, op.S.n );
     }
@@ -924,7 +965,7 @@ __host__ const float_t * mf_t::cycle_apply( const int & l,
                                              const float_t * p_r )
 {
     mf_lvl_t & lv_ = lv[ size_t( l ) ];
-    real_copy( *( dev ), p_r, lv_.p_b, lv_.n_compact, n_th_lim );
+    vec.copy( *( dev ), p_r, lv_.p_b, lv_.n_compact );
     dev->f_mset( lv_.p_w, 0, sizeof( float_t ) * size_t( lv_.n_compact ),
                  nullptr );
     vcycle( l, lv_.p_w );
@@ -932,14 +973,117 @@ __host__ const float_t * mf_t::cycle_apply( const int & l,
 };
 
 ////////////////////////////////////////////////////////////
+//  The V-cycle in two halves.  `vcycle` above is one
+//  function because a block solves its coarsest level
+//  alone;
+//  here the coarsest level's solve belongs to the caller,
+//  which runs it once over every hierarchy of the mesh
+//  ( multiblock/coarse_grid.h ).
+
+__host__ void mf_t::cycle_start
+( const int & l, const float_t * p_r )
+{
+    mf_lvl_t & lv_ = lv[ size_t( l ) ];
+    if( l == 0 )
+        ++ n_vcyc;
+    vec.copy( *( dev ), p_r, lv_.p_b, lv_.n_compact );
+    //  the right-hand side is the mesh's:  this block takes
+    //  its share of it at the unknowns it shares
+    if( sync != nullptr )
+        sync->scale( *this, l, lv_.p_b );
+    dev->f_mset( lv_.p_w, 0,
+                 sizeof( float_t ) * size_t( lv_.n_compact ),
+                 nullptr );
+    dev->sync_all_streams(  );
+    return;
+};
+
+__host__ void mf_t::cycle_resid( const int & l )
+{
+    mf_lvl_t & lv_ = lv[ size_t( l ) ];
+    //  the PARTIAL residual:  the mesh sums the parts
+    resid( l, lv_.p_w, lv_.p_b, lv_.p_r );
+    return;
+};
+
+__host__ void mf_t::cycle_update( const int & l )
+{
+    mf_lvl_t & lv_ = lv[ size_t( l ) ];
+    const int n = lv_.n_compact;
+    diag_upd_t op;
+    op.p_inv = lv_.p_inv;
+    op.p_r = lv_.p_r;
+    op.p_z = lv_.p_z;
+    op.p_om = lv_.p_om;
+    op.n = n;
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
+    dev->launch( diag_upd_k< diag_upd_t >, n_bl, n_th, s_sh,
+                 nullptr, op, op.n );
+    vec.axpy( *( dev ), lv_.p_z, lv_.p_w, float_t( 1. ), n );
+    dev->sync_all_streams(  );
+    return;
+};
+
+__host__ void mf_t::cycle_restrict( const int & l )
+{
+    if( l + 1 >= n_lvl )
+        throw std::logic_error( "mf_t::cycle_restrict: no level"
+                                " below" );
+    mf_lvl_t & lc = lv[ size_t( l + 1 ) ];
+    dev->f_mset( lc.p_b, 0,
+                 sizeof( float_t ) * size_t( lc.n_compact ),
+                 nullptr );
+    matvec_t_t op;
+    op.S   = lv[ l ].P;
+    op.p_x = lv[ l ].p_r;
+    op.p_y = lc.p_b;
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
+    dev->launch( matvec_t_k< matvec_t_t >, n_bl, n_th, s_sh,
+                 nullptr, op, op.S.n );
+    dev->f_mset( lc.p_w, 0,
+                 sizeof( float_t ) * size_t( lc.n_compact ),
+                 nullptr );
+    dev->sync_all_streams(  );
+    return;
+};
+
+__host__ void mf_t::cycle_prolong( const int & l )
+{
+    if( l + 1 >= n_lvl )
+        throw std::logic_error( "mf_t::cycle_prolong: no level"
+                                " below" );
+    mf_lvl_t & lv_ = lv[ size_t( l ) ];
+    matvec_add_t op;
+    op.S   = lv_.P;
+    op.p_x = lv[ size_t( l + 1 ) ].p_w;
+    op.p_y = lv_.p_w;
+    const auto [ n_bl, n_th, s_sh ] = op.resource( vec.n_th_lim );
+    dev->launch( matvec_k< matvec_add_t >, n_bl, n_th, s_sh,
+                 nullptr, op, op.S.n );
+    dev->sync_all_streams(  );
+    return;
+};
+
+__host__ const float_t * mf_t::cycle_end( const int & l )
+{
+    mf_lvl_t & lv_ = lv[ size_t( l ) ];
+    //  the iterate is the mesh's:  the mesh adds the shares
+    //  of the holders
+    if( sync != nullptr )
+        sync->scale( *this, l, lv_.p_w );
+    dev->sync_all_streams(  );
+    return lv_.p_w;
+};
+
+////////////////////////////////////////////////////////
 //  The device PCG.
 //
-//  Same reductions,  same residual definition and same break
+//  Same reductions, same residual definition and same break
 //  on a non-positive curvature as the face solve,  with two
 //  things that matter here:
 //  the work vectors are OWNED by the hierarchy instead of
 //  being allocated per solve,  and `warm` decides whether
-//  `x` starts from the caller's value.  A cold start is what
+//  `x` starts from the caller's value. A cold start is what
 //  makes a preconditioner's non-linearity harmless,  so the
 //  coarse solve is always cold;  the outer solve is warm
 //  because a step's previous solution is the best guess it
@@ -951,13 +1095,19 @@ __host__ pcg_stat_t mf_t::pcg
   const bool & warm,  const int & depth )
 {
     //
-    //  Every scalar of the iteration is computed ON THE DEVICE
-    //  ( one-thread kernels:  alpha,  beta,  the residual,  the
-    //  b2 guard ) and every vector update reads its coefficient
-    //  from the device as well.  The host's part of an iteration
-    //  is exactly one 8-scalar copy -- `res` for the loop test
-    //  and `ok` for the curvature breakdown -- plus the launches.
-    //  That is the O(1)-scalar shape a step is allowed to have,
+    //  Every scalar of the iteration is computed ON THE
+    //  DEVICE
+    //  ( one-thread kernels: alpha, beta, the residual, the
+    //  b2 guard ) and every vector update reads its
+    //  coefficient
+    //  from the device as well. The host's part of an
+    //  iteration
+    //  is exactly one 8-scalar copy -- `res` for the loop
+    //  test
+    //  and `ok` for the curvature breakdown -- plus the
+    //  launches.
+    //  That is the O(1)-scalar shape a step is allowed to
+    //  have,
     //  and the partials are still summed in ORDER,  so the
     //  result does not depend on the thread schedule.
     //
@@ -976,7 +1126,7 @@ __host__ pcg_stat_t mf_t::pcg
         dev->f_mset( p_x, 0, sizeof( float_t ) * size_t( n ), nullptr );
     }
     resid( l, p_x, p_b, p_r );
-    real_dot_dev( *( dev ), p_b, p_b, p_part, n, n_blk, p_b2s );
+    vec.dot_dev( *( dev ), p_b, p_b, p_part, n, p_b2s );
     {
         cg_b2s_t op;
         op.p_b2  = p_b2s;
@@ -990,9 +1140,9 @@ __host__ pcg_stat_t mf_t::pcg
     pre.l = l;
     pre.cycle = cycle;
     const float_t * z = pre.apply( p_r );
-    real_dot_dev( *( dev ), p_r, z, p_part, n, n_blk, p_rz );
-    real_copy( *( dev ), z, p_p, n, n_th_lim );
-    real_dot_dev( *( dev ), p_r, p_r, p_part, n, n_blk, p_rr );
+    vec.dot_dev( *( dev ), p_r, z, p_part, n, p_rz );
+    vec.copy( *( dev ), z, p_p, n );
+    vec.dot_dev( *( dev ), p_r, p_r, p_part, n, p_rr );
     {
         cg_res_t op;
         op.p_rr  = p_rr;
@@ -1007,9 +1157,10 @@ __host__ pcg_stat_t mf_t::pcg
     {
         dev->f_mset( p_ap, 0, sizeof( float_t ) * size_t( n ), nullptr );
         apply( l, p_p, p_ap );
-        //  pAp goes into the `rr` slot:  rr is recomputed from
+        //  pAp goes into the `rr` slot: rr is recomputed
+        //  from
         //  scratch at the end of the iteration anyway.
-        real_dot_dev( *( dev ), p_p, p_ap, p_part, n, n_blk, p_rr );
+        vec.dot_dev( *( dev ), p_p, p_ap, p_part, n, p_rr );
         {
             cg_alpha_t op;
             op.p_rz  = p_rz;
@@ -1019,15 +1170,16 @@ __host__ pcg_stat_t mf_t::pcg
             dev->launch( real_one_k< cg_alpha_t >, dim3( 1 ), dim3( 1 ),
                          0, nullptr, op );
         }
-        real_axpy_dev( *( dev ), p_p,  p_x, p_al, float_t(  1. ), n,
-                       n_th_lim, p_ok );
-        //  On a breakdown ( `ok` clear ) nothing moves:  alpha is
-        //  zero,  and the guard makes even that a no-op,  so the
-        //  iteration stops on a clean state instead of on NaN.
-        real_axpy_dev( *( dev ), p_ap, p_r, p_al, float_t( -1. ), n,
-                       n_th_lim, p_ok );
+        vec.axpy_dev( *( dev ), p_p,  p_x, p_al, float_t(  1. ), n, p_ok );
+        //  On a breakdown ( `ok` clear ) nothing moves:
+        //  alpha is
+        //  zero, and the guard makes even that a no-op, so
+        //  the
+        //  iteration stops on a clean state instead of on
+        //  NaN.
+        vec.axpy_dev( *( dev ), p_ap, p_r, p_al, float_t( -1. ), n, p_ok );
         z = pre.apply( p_r );
-        real_dot_dev( *( dev ), p_r, z, p_part, n, n_blk, p_rn );
+        vec.dot_dev( *( dev ), p_r, z, p_part, n, p_rn );
         {
             cg_beta_t op;
             op.p_rn = p_rn;
@@ -1036,8 +1188,8 @@ __host__ pcg_stat_t mf_t::pcg
             dev->launch( real_one_k< cg_beta_t >, dim3( 1 ), dim3( 1 ),
                          0, nullptr, op );
         }
-        real_xpay_dev( *( dev ), z, p_p, p_be, n, n_th_lim, p_ok );
-        real_dot_dev( *( dev ), p_r, p_r, p_part, n, n_blk, p_rr );
+        vec.xpay_dev( *( dev ), z, p_p, p_be, n, p_ok );
+        vec.dot_dev( *( dev ), p_r, p_r, p_part, n, p_rr );
         {
             cg_res_t op;
             op.p_rr  = p_rr;
@@ -1052,16 +1204,18 @@ __host__ pcg_stat_t mf_t::pcg
         float_t h[ 8 ];
         dev->cp( h, p_sc[ size_t( depth ) ][ 0 ], 8 );
         st.res = h[ 7 ];
-        if( std::getenv( "MF_PCG_TRACE" ) != nullptr )
+        if( dbg & 2 )
         {
             std::printf( "CXX pcg-trace l %d d %d it %d res %.3e\n",
-                         l, depth, st.it, double( st.res ) );
+                         l, depth, st.it, type::float2_t( st.res ) );
             std::fflush( stdout );
         }
         if( !( h[ 6 ] > float_t( 0. ) ) )
         {
-            //  A non-positive curvature:  the iteration cannot
-            //  go on.  alpha was set to zero,  so nothing moved.
+            //  A non-positive curvature: the iteration
+            //  cannot
+            //  go on. alpha was set to zero, so nothing
+            //  moved.
             break;
         }
     }
@@ -1078,12 +1232,12 @@ __host__ pcg_stat_t mf_t::solve( float_t * p_x,  const float_t * p_b,
     const pcg_stat_t st = pcg( 0, true, p_x, p_b, p_scr[ 0 ][ 0 ],
                                p_scr[ 0 ][ 1 ], p_scr[ 0 ][ 2 ], tol,
                                it_max, warm, 0 );
-    if( std::getenv( "MF_COARSE_STATS" ) != nullptr )
+    if( dbg & 4 )
     {
         std::printf( "CXX mf-coarse:  %lld V-cycles,  %lld coarsest PCG "
                      "iterations ( %.2f per cycle ),  outer it %d\n",
                      n_vcyc, n_coarse_it,
-                     n_vcyc > 0 ? double( n_coarse_it ) / double( n_vcyc )
+                     n_vcyc > 0 ? type::float2_t( n_coarse_it ) / type::float2_t( n_vcyc )
                                 : 0.,
                      st.it );
         std::fflush( stdout );

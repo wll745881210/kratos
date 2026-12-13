@@ -1,40 +1,26 @@
 #pragma once
 
 #include <stdexcept>
+#include "../../../../../utilities/mapping/mapping.h"
 #include <tuple>
 #include <vector>
 
 #include "../../../../../../src/types.h"
 #include "../../../../../../src/device/device.h"
 
-//  the __global__ layer of this file lives in the kernels/ subdirectory here.
+//  the __global__ layer of this file lives in the kernels/
+//  subdirectory here.
 #include "kernels/ni_mg_kernels.h"
 
-////////////////////////////////////////////////////////////
-//  The SCALAR ( float_t ) device-vector primitives.  They
-//  are separate from the multigrid ops of edge_mg_device.h:
-//  a dot is a GLOBAL reduction, not a multigrid op.
-//
-//  Why a second file instead of overloading the first one:
-//  `vec_t` is float2_t ( the complex E-field of the production
-//  leg ),  and a solver vector is a plain float_t array. They
-//  cannot share a buffer type,  and templating one on the
-//  other would put the complex arithmetic into every CG
-//  iteration. So the two layers are separate,  and the
-//  REDUCTION SCHEME is deliberately identical -- the same
-//  fixed two-level tree:
-//
-//  stage 1 block b sums its own contiguous slice in index
-//  order,
-//                serially,  into p_part[ b ]
-//  stage 2 the host sums p_part[ 0 .. n_blk-1 ] in index
-//  order
-//
-//  Determinism is a hard requirement:  a Krylov iteration
-//  whose dot product can come out differently twice cannot be
-//  compared bitwise run to run,  and cannot be reproduced from
-//  a checkpoint. n_blk is a CONSTANT of the solve,  not a
-//  tuning knob,  for exactly that reason.
+//  The scalar ( float_t ) device-vector primitives,
+//  separate
+//  from the multigrid ops. The reduction is a fixed
+//  two-level
+//  tree ( block sums its slice in index order, host sums
+//  the
+//  partials in order ): n_blk is a constant of the solve,
+//  so a
+//  dot is reproducible run to run and from a checkpoint.
 
 namespace mhd_ee::ni::edge_mg
 {
@@ -184,9 +170,9 @@ struct real_dot_part_t
 
 ////////////////////////////////////////////////////////////
 //  Stage 2 of the reduction AND the coefficient updates:
-//  one thread,  on the device,  so the host never finishes a
+//  one thread, on the device, so the host never finishes a
 //  reduction and never computes a CG scalar.  The ops that
-//  need only one thread ( sum of the partials,  alpha,  beta,
+//  need only one thread ( sum of the partials, alpha, beta,
 //  the residual,  omega ) all come through `real_one_k`.
 
 struct real_sum_part_t
@@ -209,14 +195,9 @@ struct real_sum_part_t
 
 ////////////////////////////////////////////////////////////
 //  The same two stages as `real_dot`,  but the scalar STAYS
-//  on the device:  no `f_cp`,  no sync,  and the partials are
+//  on the device: no `f_cp`, no sync, and the partials are
 //  summed in the same order,  so the value is bit-identical
 //  to `real_dot` on the same inputs.
-
-__host__ void real_dot_dev
-( device::base_t & dev, const float_t * p_x, const float_t * p_y,
-  float_t * p_part, const int & n, const int & n_blk,
-  float_t * p_out, const int & n_th_lim = 256 );
 
 ////////////////////////////////////////////////////////////
 //  The updates that read a scalar FROM THE DEVICE,  so the
@@ -228,11 +209,12 @@ __host__ void real_dot_dev
 //  `real_one_k` ( so the host never computes in a step ).
 //
 //  Generic --  b2 guard,  alpha with a curvature breakdown
-//  flag,  beta,  residual -- and shared by the matrix-free MG
+//  flag, beta, residual -- and shared by the matrix-free MG
 //  and the face solve.
 //
 //  Every coefficient is read BY the vector kernels from the
-//  device,  so an update can never race the scalar that feeds
+//  device, so an update can never race the scalar that
+//  feeds
 //  it.
 struct cg_b2s_t
 {
@@ -296,11 +278,16 @@ struct real_axpy_dev_t
     float_t       * p_y;
     const float_t * p_a;
     float_t           s;
-    //  When the coefficient comes from a device scalar that may also
-    //  carry a breakdown flag ( the CG's `alpha` ),  the update reads
-    //  the flag and does NOTHING on a breakdown.  Without the guard a
-    //  zero coefficient times a NaN search direction would still write
-    //  NaN ( 0 * NaN = NaN ),  so "nothing moved" would not hold.
+    //  When the coefficient comes from a device scalar that
+    //  may also
+    //  carry a breakdown flag ( the CG's `alpha` ), the
+    //  update reads
+    //  the flag and does NOTHING on a breakdown. Without
+    //  the guard a
+    //  zero coefficient times a NaN search direction would
+    //  still write
+    //  NaN ( 0 * NaN = NaN ), so "nothing moved" would not
+    //  hold.
     const float_t * p_ok { nullptr };
 
     __device__ void apply( const int & i ) const
@@ -338,58 +325,11 @@ struct real_xpay_dev_t
     resource( const int & n_th_lim, const int & n ) const;
 };
 
-__host__ void real_axpy_dev
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-  const float_t * p_a, const float_t & s,
-  const int & n, const int & n_th_lim = 256,
-  const float_t * p_ok = nullptr );
-
-__host__ void real_xpay_dev
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-  const float_t * p_be, const int & n, const int & n_th_lim = 256,
-  const float_t * p_ok = nullptr );
-
 ////////////////////////////////////////////////////////////
 //  host entries. No sync inside: the caller decides when to
 //  wait for the
 //  bus ( the CG needs the scalar before it can go on, the
 //  axpys do not ).
-
-__host__ void real_copy
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const int & n,
-  const int & n_th_lim = 256 );
-
-__host__ void real_axpy
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & a,
-  const int & n, const int & n_th_lim = 256 );
-
-__host__ void real_xpay
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & be,
-  const int & n, const int & n_th_lim = 256 );
-
-__host__ void real_dmul
-( device::base_t & dev, const float_t * p_a, const float_t *
-    p_x,
-  float_t * p_y, const int & n, const int & n_th_lim = 256 );
-
-__host__ void real_axpby
-( device::base_t & dev, const float_t * p_x, float_t * p_y,
-    const float_t & a,
-  const float_t & be, const int & n, const int & n_th_lim =
-      256 );
-
-//  the scalar: stage 1 on the device into a caller-owned
-//  n_blk buffer, then
-//  the host sums those n_blk numbers IN ORDER. Same value
-//  twice, always.
-__host__ float_t real_dot
-( device::base_t & dev, const float_t * p_x, const float_t *
-    p_y,
-  float_t * p_part, const int & n, const int & n_blk,
-  const int & n_th_lim = 256 );
 
 ////////////////////////////////////////////////////////////
 //  Batched real dot products
@@ -414,15 +354,7 @@ struct real_dot_batch_ws_t
     float_t *         p_part;
     std::vector< float_t > h_part;
 
-    real_dot_batch_ws_t(  )
-    {
-        n_dot = 0;
-        n_cap = 0;
-        n_blk = 0;
-        pp_x = nullptr;
-        p_part = nullptr;
-        return;
-    };
+    real_dot_batch_ws_t(  );
 
     real_dot_batch_ws_t
     ( const real_dot_batch_ws_t & ) = delete;
@@ -461,8 +393,8 @@ struct real_dot_batch_part_t
     {
 
         const int flat = int( blockIdx.x );
-        const int b = flat % n_blk;
-        const int j = flat / n_blk;
+        int b, j;
+        utils::divmod( j, b, flat, n_blk );
         if( int( threadIdx.x ) != 0 )
         {
             return;
@@ -482,13 +414,86 @@ struct real_dot_batch_part_t
 };
 
 
-//  One kernel and one readback per batch.  Host block-order
-//  sums match real_dot;  n_comm counts this communication.
-//  Any MPI allreduce remains a separate caller operation.
-__host__ real_dot_batch_stat_t real_dot_batch
-( device::base_t & dev, real_dot_batch_ws_t & ws,
-  const float_t * p_y, const int & n,
-  std::vector< float_t > & dots, const int & n_th_lim = 256
-      );
+////////////////////////////////////////////////////////////
+//  The host-side scalar vector algebra. One object owns the
+//  launch settings -- the thread cap and the FIXED
+//  reduction
+//  width -- and every vector entry the solvers call. The op
+//  structs above stay the by-value device policies; a
+//  method
+//  fills its op, takes the geometry from resource,
+//  launches.
+//  The two static constants are the module's single source
+//  of
+//  the thread cap and the reduction block count.
+
+struct real_vec_t
+{
+    ////////// Constants //////////
+    static constexpr int n_th_lim_def = 256;
+    static constexpr int n_blk_def    = 32;   // FIXED ( determinism )
+    //  The hardware thread cap and the grid-stride grid
+    //  width:
+    //  named, not literals scattered through the launch
+    //  sites.
+    static constexpr int n_th_max     = 1024;
+    static constexpr int n_grid       = 256;
+    static constexpr int n_div_th     = 64;   // the div probe
+    ////////// Data //////////
+    int n_th_lim;
+    int n_blk;
+    ////////// Functions //////////
+    __host__ real_vec_t(  );
+    //  No sync inside: the caller decides when to wait for
+    //  the
+    //  bus ( the CG needs the scalar before it can go on,
+    //  the
+    //  axpys do not ).
+    __host__ void copy( device::base_t & dev,
+        const float_t * p_x, float_t * p_y, const int & n ) const;
+    __host__ void axpy( device::base_t & dev,
+        const float_t * p_x, float_t * p_y,
+        const float_t & a, const int & n ) const;
+    __host__ void xpay( device::base_t & dev,
+        const float_t * p_x, float_t * p_y,
+        const float_t & be, const int & n ) const;
+    __host__ void dmul( device::base_t & dev,
+        const float_t * p_a, const float_t * p_x,
+        float_t * p_y, const int & n ) const;
+    __host__ void axpby( device::base_t & dev,
+        const float_t * p_x, float_t * p_y,
+        const float_t & a, const float_t & be, const int & n ) const;
+    //  the scalar: stage 1 on the device into a
+    //  caller-owned
+    //  n_blk buffer, then the host sums those n_blk numbers
+    //  IN
+    //  ORDER.  Same value twice,  always.
+    __host__ float_t dot( device::base_t & dev,
+        const float_t * p_x, const float_t * p_y,
+        float_t * p_part, const int & n ) const;
+    //  the same two stages, but the scalar STAYS on the
+    //  device.
+    __host__ void dot_dev( device::base_t & dev,
+        const float_t * p_x, const float_t * p_y,
+        float_t * p_part, const int & n, float_t * p_out ) const;
+    //  updates that read a scalar FROM THE DEVICE; s is a
+    //  sign.
+    __host__ void axpy_dev( device::base_t & dev,
+        const float_t * p_x, float_t * p_y,
+        const float_t * p_a, const float_t & s, const int & n,
+        const float_t * p_ok = nullptr ) const;
+    __host__ void xpay_dev( device::base_t & dev,
+        const float_t * p_x, float_t * p_y,
+        const float_t * p_be, const int & n,
+        const float_t * p_ok = nullptr ) const;
+    //  One kernel and one readback per batch. Host
+    //  block-order
+    //  sums match dot; n_comm counts this communication.
+    //  Any
+    //  MPI allreduce remains a separate caller operation.
+    __host__ real_dot_batch_stat_t batch( device::base_t & dev,
+        real_dot_batch_ws_t & ws, const float_t * p_y,
+        const int & n, std::vector< float_t > & dots ) const;
+};
 
 };  // namespace edge_mg

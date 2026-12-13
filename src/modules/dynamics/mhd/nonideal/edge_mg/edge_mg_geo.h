@@ -18,7 +18,7 @@
 //  The Jacobian must be ANALYTIC,  never a trilinear map of
 //  the eight corners:  on a sphere that map is a chord in
 //  every curved direction,  which is singular exactly where
-//  the sphere is special -- det J = 0 at n_phi = 1,  and the
+//  the sphere is special -- det J = 0 at n_phi = 1, and the
 //  boundary load is far too large at small n_phi.
 //
 //  Policies are plain POD structs and are passed to the
@@ -52,29 +52,20 @@ using mesh::   geo_t;
 //  awful in floating point. The criterion is relative to
 //  the ring's
 //  own circumference: sin(theta) < tol means "this ring is
-//  the axis",
-//  with tol = 1e-8 ( the shell's own metric ratio, not a
-//  magic
-//  constant: 1e-8 of a radian of circumference is far below
-//  any
-//  resolved cell, and far above the 1e-16 round-off of sin
-//  ).
+//  the axis".  tol = 1e-6 matches the zero-area snap in
+//  meshgen::sph_t::surface and the ideal CT edge lengths;
+//  using a smaller tolerance here would make the south-pole
+//  float-pi face live in FE but degenerate in CT.
 //
 //  TWO consumers,  and they must never disagree:
-//  geo_sph_from writes the flags into the policy,  and every
-//  cplx_t of a block takes them from pole_flags ( below ).  A
-//  complex built WITHOUT them keeps the zero-length phi edges
+//  geo_sph_from writes the flags into the policy, and every
+//  cplx_t of a block takes them from pole_flags ( below ).
+//  A
+//  complex built WITHOUT them keeps the zero-length phi
+//  edges
 //  on the axis as ordinary degrees of freedom,  so
 //  `M1 + dt K` is near singular there and the CG silently
 //  returns without converging.
-
-__host__ bool sph_is_axis( const float2_t & th );
-
-//  The pole flags of ONE BLOCK, decided from its geometry
-//  alone -- not from
-//  the caller's opinion and not from the resolution.
-__host__ void pole_flags
-( const mesh::geo_t & geo, const idx_t & n_ceff, bool & lo, bool & hi );
 
 //////////////////////////////////////////////////////////
 //  Cartesian ( uniform or stretched along each axis ).
@@ -125,7 +116,7 @@ struct geo_cart_t
 
     //  A NODE ( unwrapped ) to a point: edge vectors are
     //  built from it, and on a periodic axis the node index
-    //  n_a is a real, distinct coordinate,  so two nodes one
+    //  n_a is a real, distinct coordinate, so two nodes one
     //  period apart are NOT the same point.
     __host__ __device__ void node_x
     ( const idx_t & nd, float2_t ( & x )[ 3 ] ) const
@@ -136,6 +127,16 @@ struct geo_cart_t
         }
         return;
     };
+
+    //  The cell-centre local triad in the block frame:  the
+    //  identity for a Cartesian block.
+    __host__ void triad
+    ( const idx_t & i, float_t ( & T )[ 9 ] ) const;
+
+    //  Build the policy of one block from its geo_t; false
+    //  when
+    //  the block is not a uniform Cartesian box.
+    __host__ static bool from( const geo_t & geo, geo_cart_t & g );
 };
 
 ////////////////////////////////////////////////////////////
@@ -175,17 +176,21 @@ struct geo_sph_t
     //  Stretched ( non-uniform ) r / theta:  the face
     //  coordinates live in the block's geo tables.  One POD
     //  is passed both to the host ( face areas, the write-
-    //  back tables ) and to the kernels,  so it carries both
-    //  the host and the device table;  each compilation pass
+    //  back tables ) and to the kernels, so it carries both
+    //  the host and the device table; each compilation pass
     //  dereferences only the one it can.  `stretch` false
-    //  keeps the uniform path bit-identical ( no table read ).
+    //  keeps the uniform path bit-identical ( no table read
+    //  ).
     const float_t * xfh[ 2 ] { nullptr, nullptr };
     const float_t * xfd[ 2 ] { nullptr, nullptr };
-    //  The cell centres are the MESH's own numbers,  not a second
-    //  convention:  a stretched block stores them in `xv` ( the
-    //  r^3 centroid radially,  the sin-weighted theta centre
-    //  angularly ),  and re-deriving them from the two faces
-    //  would differ at O(h^2).  Only the tab path reads them.
+    //  The cell centres are the MESH's own numbers, not a
+    //  second
+    //  convention: a stretched block stores them in `xv` (
+    //  the
+    //  r^3 centroid radially, the sin-weighted theta centre
+    //  angularly ), and re-deriving them from the two faces
+    //  would differ at O(h^2). Only the tab path reads
+    //  them.
     const float_t * xvh[ 2 ] { nullptr, nullptr };
     const float_t * xvd[ 2 ] { nullptr, nullptr };
     int               n_gh { 0 };
@@ -213,9 +218,11 @@ struct geo_sph_t
 #endif
     };
 
-    //  The NODE ( face ) coordinates and the spacing of the cell
+    //  The NODE ( face ) coordinates and the spacing of the
+    //  cell
     //  that starts there.  The uniform path is the analytic
-    //  expression;  a stretched axis reads its own face table.
+    //  expression; a stretched axis reads its own face
+    //  table.
     __host__ __device__ float2_t r_node( const int & i ) const
     {
         return tab_r ? xf_tab( 0, i ) : r0 + float2_t( i ) * dr;
@@ -233,10 +240,12 @@ struct geo_sph_t
         return tab_th ? xf_tab( 1, j + 1 ) - xf_tab( 1, j ) : dth;
     };
 
-    //  The cell centres.  Uniform:  the analytic expressions
-    //  the kernels always used ( bit-identical ).  Stretched:
+    //  The cell centres. Uniform: the analytic expressions
+    //  the kernels always used ( bit-identical ).
+    //  Stretched:
     //  the mesh's own `xv` entry,  so the point where the
-    //  tensor is sampled is the point the mesh calls a centre.
+    //  tensor is sampled is the point the mesh calls a
+    //  centre.
     __host__ __device__ float2_t r_centre( const int & i ) const
     {
         return tab_r
@@ -263,8 +272,9 @@ struct geo_sph_t
     };
 
     //  One quadrature point:  the coordinates and the three
-    //  metric factors.  `map` and `scale` share this,  so the
-    //  triad the assembly uses and the Jacobian it differentiates
+    //  metric factors. `map` and `scale` share this, so the
+    //  triad the assembly uses and the Jacobian it
+    //  differentiates
     //  are always the same point.
     struct pt_t
     {
@@ -358,8 +368,10 @@ struct geo_sph_t
     //  The metric of the local orthonormal triad:
     //      s_r = dr/dxi_0,  s_th = r dtheta/dxi_1,
     //      s_ph = r sin(theta) dphi/dxi_2 .
-    //  J = R diag( s ) with R = [ e_r | e_th | e_ph ] for this
-    //  map,  so these are all a vector in the triad needs and
+    //  J = R diag( s ) with R = [ e_r | e_th | e_ph ] for
+    //  this
+    //  map, so these are all a vector in the triad needs
+    //  and
     //  the operator never forms R.
     __host__ __device__ void scale
     ( const idx_t & i, const float2_t ( & xi )[ 3 ],
@@ -388,33 +400,47 @@ struct geo_sph_t
         x[ 2 ] = r * cos( th );
         return;
     };
+
+    //  The cell-centre orthonormal triad ( e_r, e_theta,
+    //  e_phi )
+    //  in the block frame:  T[ a*3 + c ] = ( e_a )_c.
+    __host__ void triad
+    ( const idx_t & i, float_t ( & T )[ 9 ] ) const;
+
+    //  Build the policy of one block from its geo_t ( and
+    //  the
+    //  device copy geo_d for a stretched grid ). The
+    //  host-only
+    //  overload leaves the device table null.
+    __host__ static bool from
+    ( const geo_t & geo, const geo_t & geo_d, geo_sph_t & g );
+    __host__ static bool from( const geo_t & geo, geo_sph_t & g );
+    //  The pole flags of ONE BLOCK, from its geometry
+    //  alone.
+    __host__ static void pole_flags
+    ( const mesh::geo_t & geo, const idx_t & n_ceff,
+      bool & lo, bool & hi );
+    //  The pole test: sin(theta) below tolerance means the
+    //  axis.
+    __host__ static bool is_axis( const float2_t & th );
+
+    //  The Cartesian centre of one cell: the point a
+    //  positional
+    //  provider samples at, and the Taylor expansion
+    //  centre.
+    __host__ __device__ void centre_x
+    ( const idx_t & i, float2_t ( & x )[ 3 ] ) const
+    {
+        const float2_t r  = r_centre( i[ 0 ] );
+        const float2_t th = theta_centre( i[ 1 ] );
+        const float2_t ph = phi_centre( i[ 2 ] );
+        const float2_t st = sin( th );
+        const float2_t ct = cos( th );
+        x[ 0 ] = r * st * cos( ph );
+        x[ 1 ] = r * st * sin( ph );
+        x[ 2 ] = r * ct;
+        return;
+    };
 };
-
-////////////////////////////////////////////////////////////
-//  Build the policy of one block from its geo_t.
-//
-//  Returns false ( and the caller reports which axis ) when
-//  the block is not a uniform cartesian box -- the stretched
-//  variant needs the x_fc table on the device and is not
-//  implemented yet.
-
-__host__ bool geo_cart_from
-( const geo_t & geo, geo_cart_t & g );
-
-//  The spherical policy accepts a uniform ( r, theta ) grid
-//  ( the analytic path,  bit-identical to what every existing
-//  gate exercises ) and a stretched one,  in which case the
-//  face tables are carried by the policy.  `geo_d` is the
-//  DEVICE copy of the same block,  needed because a kernel
-//  must read the device table and the host rebuild the host
-//  one.  phi stays uniform by construction.
-
-__host__ bool geo_sph_from
-( const geo_t & geo, const geo_t & geo_d, geo_sph_t & g );
-
-//  Host-only build ( the write-back tables never see a
-//  kernel,  so the device table may be null there ).
-__host__ bool geo_sph_from
-( const geo_t & geo, geo_sph_t & g );
 
 };  // namespace edge_mg

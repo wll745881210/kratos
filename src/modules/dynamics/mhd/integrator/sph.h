@@ -78,9 +78,9 @@ __global__ void dbg_ee_k( const bdt_T b_d,
     printf( "DBGEE (%d,%d,%d) dt=%.3e rho=%.4e p=%.3e "
             "v=[%.3e %.3e %.3e]\n",
             ( int ) i[ 0 ], ( int ) i[ 1 ], ( int ) i[ 2 ],
-            ( double ) b_d.dt, ( double ) w[ 0 ],
-            ( double ) w[ 1 ], ( double ) w[ 2 ],
-            ( double ) w[ 3 ], ( double ) w[ 4 ] );
+            ( type::float2_t ) b_d.dt, ( type::float2_t ) w[ 0 ],
+            ( type::float2_t ) w[ 1 ], ( type::float2_t ) w[ 2 ],
+            ( type::float2_t ) w[ 3 ], ( type::float2_t ) w[ 4 ] );
     for( int a = 0; a < 3; ++ a )
     {
         const int a1( utils::mod3( a + 1 ) );
@@ -93,13 +93,13 @@ __global__ void dbg_ee_k( const bdt_T b_d,
         const auto A2( b_d.geo.surface( i, a2 ) );
         printf( "  a%d bf=%.4e A=%.4e | E%d(i)=%.3e E%d(i+e%d)=%.3e "
                 " E%d(i)=%.3e E%d(i+e%d)=%.3e | A%d=%.3e A%d=%.3e\n",
-                a, ( double ) b_d.fld.bf.at( i )[ a ],
-                ( double ) A,
-                a1, ( double ) b_d.fld.ee.at( i  )[ a1 ],
-                a1, a2, ( double ) b_d.fld.ee.at( p2 )[ a1 ],
-                a2, ( double ) b_d.fld.ee.at( i  )[ a2 ],
-                a2, a1, ( double ) b_d.fld.ee.at( p1 )[ a2 ],
-                a1, ( double ) A1, a2, ( double ) A2 );
+                a, ( type::float2_t ) b_d.fld.bf.at( i )[ a ],
+                ( type::float2_t ) A,
+                a1, ( type::float2_t ) b_d.fld.ee.at( i  )[ a1 ],
+                a1, a2, ( type::float2_t ) b_d.fld.ee.at( p2 )[ a1 ],
+                a2, ( type::float2_t ) b_d.fld.ee.at( i  )[ a2 ],
+                a2, a1, ( type::float2_t ) b_d.fld.ee.at( p1 )[ a2 ],
+                a1, ( type::float2_t ) A1, a2, ( type::float2_t ) A2 );
     }
     return;
 }
@@ -358,25 +358,22 @@ struct sph_t : crtp::helper_t< sph_t, derived_T, rk2_t >
             if( f.f_a[ j ] <= 0 )
                 continue;
             const auto f_side( 1 - 2 * j );
-            //  theta-momentum, radial faces: rescale by
-            //  r_f / r_c -> the r^3 ( slice angular
-            //  momentum ) transport form.  CONSISTENT ONLY
-            //  with the tensor-form src_geo source below
-            //  ( whose -rho v_r v_th / r + B_r B_th / r
-            //  parts are REMOVED because the rescaled flux
-            //  already carries T_rth / r ).  Keeping both
-            //  double-counts T_rth/r and a uniform
-            //  Cartesian vector field is not held.
+            //  theta-momentum radial faces rescaled by r_f
+            //  / r_c ( r^3
+            //  transport form ); consistent only with the
+            //  tensor-form
+            //  src_geo source ( keeping both double-counts
+            //  T_rth/r ).
             if( ax == 0 && n == idx::mom + 1 )
                 res += f.f_a[ j ] * f.flux[ j ] [ n ] / r
                     *  geo.x_fc( 0, i[ 0 ] + j ) * f_side;
             else if( n == idx::mom + 2 )
             {
-                //  Azimuthal momentum: the conserved
-                //  variable is the total angular momentum
-                //  rho * v_phi * r * sin( theta ).  The
-                //  whole flux ( including the vf0 shift )
-                //  is rescaled by the metric factors.
+                //  Azimuthal momentum: conserved variable
+                //  is
+                //  rho v_phi r sin(theta ); the whole flux
+                //  is rescaled by the
+                //  metric factors.
                 auto vf0_face = omega_0;
                 if( ax == 0 )
                     vf0_face *= geo.x_fc( 0, i[ 0 ] + j )

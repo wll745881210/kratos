@@ -43,11 +43,6 @@ void didx_refine( I & di, const int & l, const K & ax )
     return;
 }
 
-//  static ( internal linkage ):  under HIP-CPU  __device__
-//  is  __attribute__(( simd )),  which makes GCC emit a
-//  STRONG vector clone per TU -- a header definition that
-//  is not internal then collides as soon as a second TU
-//  includes it ( a multi-.cpp pgen cannot link ).
 static __forceinline__ __device__ __host__ void
 divmod( int & p, int & r, const int & n, const int & m )
 {

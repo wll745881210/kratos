@@ -1,5 +1,9 @@
 #pragma once
 
+#include "../../../../types.h"
+#include "../../../../io/args/input.h"
+#include "../../../../mesh/block/dual_data.h"
+#include "../../../../device/general.h"
 #include "../../../../mesh/geometry/pole_rebin.h"
 
 namespace dynamics::mhd::integrator
@@ -43,15 +47,18 @@ __global__ void ker_pole_rebin_bf_avg
     if( n_g <= 1 )
         return;
     using f2_t = typename decltype( b_d.fld.bf )::f_t;
-    //  The band - edge taper.   A hard edge  ( the last
-    //  rebinned row fully smoothed,  the next one free )
-    //  leaves a  d / d theta  jump that the ambipolar
-    //  operator at r_out turns into a velocity blow - up.
-    //  Blend the group average in with  alpha  that fades
-    //  to 1/3 at the outermost band row;  at alpha = 0
-    //  nothing changes.   ( The phi faces are rebuilt from
-    //  the blended balance,  see the ramp kernel,  so the
-    //  divergence stays preserved. )
+    //  Blend the group average in with the band taper.  The
+    //  outermost rebinned row uses alpha = 0 so its shared
+    //  face
+    //  with the untouched exterior stays fixed. Internal
+    //  phi
+    //  faces are then rebuilt from each row's own balance (
+    //  see
+    //  the ramp kernel ). A nonzero outermost blend would
+    //  move
+    //  divergence into the exterior cell, which never
+    //  receives
+    //  the compensating ramp.
     const int d_th( utils::min( i[ 1 ],
                                 geo.n_ceff[ 1 ] - 1 - i[ 1 ] ) );
     const f2_t alpha( reb.pole_rebin_alpha( d_th ) );
@@ -128,17 +135,24 @@ __global__ void ker_pole_rebin_bf_ramp
     //  itself and is the right profile there.
     if( n_g == n_2 && alpha >= f2_t( 0.999 ) )
     {
-        //  CLOSED FULL RING.  Replacing the whole ring by its
-        //  constant mean would zero the phi - flux difference of
-        //  EVERY cell in the band while the r/theta balance is
+        //  CLOSED FULL RING. Replacing the whole ring by
+        //  its
+        //  constant mean would zero the phi - flux
+        //  difference of
+        //  EVERY cell in the band while the r/theta balance
+        //  is
         //  untouched -- a per-cell divergence
         //  - a_p * ( B_phi^{old}(k+1) - B_phi^{old}(k) ).
-        //  The ring's own per-cell balances instead give the
-        //  unique div-free profile up to a constant,  and their
+        //  The ring's own per-cell balances instead give
+        //  the
+        //  unique div-free profile up to a constant, and
+        //  their
         //  sum is zero for a div-free ring ( the phi terms
         //  telescope ),  so the cumulative profile closes.
-        //  Subtract the mean of the balances ( the field's own
-        //  residual ) so the ring closes EXACTLY and each cell
+        //  Subtract the mean of the balances ( the field's
+        //  own
+        //  residual ) so the ring closes EXACTLY and each
+        //  cell
         //  keeps only that small uniform residual.
         type::idx_t q0( i ), qr( i ), qt( i );
         q0[ 2 ] = 0;   qr = q0;   ++ qr[ 0 ];   qt = q0;   ++ qt[ 1 ];
@@ -209,17 +223,25 @@ __global__ void ker_pole_rebin_bf_ramp
         j = f_0;
         const f2_t b_0( b_d.fld.bf.at( j, step )[ 2 ] );
         //  PER-CELL CUMULATIVE RAMP.  The constant slope
-        //  t_bal / a_p is exact only if the r/theta balance is
-        //  GROUP-CONSTANT;  the band-edge taper breaks it,  so
-        //  the balance varies inside the group and the constant
+        //  t_bal / a_p is exact only if the r/theta balance
+        //  is
+        //  GROUP-CONSTANT; the band-edge taper breaks it,
+        //  so
+        //  the balance varies inside the group and the
+        //  constant
         //  slope leaves the residual
         //      ( r + theta )_k  -  ( r + theta )_{ f_0 }
-        //  on exactly the tapered rows.  Each cell closes on its
-        //  OWN balance.  The group still lands on its ORIGINAL
+        //  on exactly the tapered rows. Each cell closes on
+        //  its
+        //  OWN balance. The group still lands on its
+        //  ORIGINAL
         //  group-boundary face:  the Phase 1 blend is
-        //  sum-preserving per face row  ( sum_j alpha ( avg -
-        //  old ) = 0 ),  so  sum_k t_bal_k  is unchanged and the
-        //  pre-rebin div-free identity still closes the group.
+        //  sum-preserving per face row ( sum_j alpha ( avg
+        //  -
+        //  old ) = 0 ), so sum_k t_bal_k is unchanged and
+        //  the
+        //  pre-rebin div-free identity still closes the
+        //  group.
         //  Only the INTERNAL faces are written  ( the group
         //  boundary at  j0 + n_g  stays anchored ).
         f2_t b_k( b_0 );
@@ -238,8 +260,10 @@ __global__ void ker_pole_rebin_bf_ramp
             j[ 2 ] = j0 + k + 1;
             b_d.fld.bf.at( j, step )[ 2 ] = b_k;
         }
-        //  t_bal is now unused on this branch ( kept for the
-        //  full-ring test above,  which needs the group balance ).
+        //  t_bal is now unused on this branch ( kept for
+        //  the
+        //  full-ring test above, which needs the group
+        //  balance ).
         ( void ) t_bal;
     }
     return;
@@ -250,47 +274,31 @@ struct mhd_rebin_t : mesh::rebin_t
     //  [mesh] pole_rebin_bf  ( 1 ) :  the face - field
     //  rebin;  0 leaves bf alone.
     int rebin_bf;
-    //  [mesh] pole_rebin_ntaper:  the number of band rows the
+    //  [mesh] pole_rebin_ntaper: the number of band rows
+    //  the
     //  taper fades over ( >= 1 ).   Default 3.
     int n_taper_;
 
-    __host__ mhd_rebin_t(  )
-    {
-        rebin_bf = 1;
-        n_taper_ = 3;
-        return;
-    };
-
-    __host__ virtual void read( const input & args )
-    {
-        mesh::rebin_t::read( args );
-        rebin_bf = args.get< int >
-                 ( "mesh", "pole_rebin_bf", rebin_bf );
-        n_taper_ = args.get< int >
-                 ( "mesh", "pole_rebin_ntaper", n_taper_ );
-        if( n_taper_ < 1 )
-            n_taper_ = 1;
-        return;
-    };
+    __host__ mhd_rebin_t(  );
+    __host__ virtual void read( const input & args );
 
     //  The band - edge taper factor for the row  d_th
-    //  away from the axis  ( 1 inside,  1 / 3 at the
-    //  outermost rebinned row,  0 beyond ).
+    //  away from the axis.  The outermost rebinned row has
+    //  alpha = 0:  otherwise its shared theta face with the
+    //  first untouched row changes without giving that row
+    //  a
+    //  compensating phi-flux ramp. The field update is then
+    //  divergence-preserving on BOTH sides of the band
+    //  edge.
     template< class int_T >
     __host__ __device__ __forceinline__ type::float_t
     pole_rebin_alpha( const int_T & d_th ) const
     {
-        //  BAND-EDGE TAPER  ( [mesh] pole_rebin_ntaper ).
-        //  The rebuild's outermost in-band row keeps  alpha =
-        //  1 / n_taper,  so the jump to the untouched rows
-        //  beyond is exactly 1 / n_taper.  The amplification is
-        //  at that EDGE:  a larger n_taper shrinks the jump
-        //  proportionally.
         const int n_taper( n_taper_ );
-        if( d_th >= rebin_lvl )
+        if( d_th >= rebin_lvl - 1 )
             return type::float_t( 0 );
         const type::float_t a
-        ( type::float_t( rebin_lvl - d_th )
+        ( type::float_t( rebin_lvl - 1 - d_th )
           / type::float_t( n_taper ) );
         return a < type::float_t( 1 )
              ? a : type::float_t( 1 );
@@ -325,7 +333,7 @@ struct mhd_rebin_t : mesh::rebin_t
         //  tables ( xf / xv ) are DEVICE pointers,  so any
         //  x_fc on the host view segfaults as soon as an
         //  axis is non - uniform.   The base's at_pole has
-        //  the same hazard,  which is why the launches below
+        //  the same hazard, which is why the launches below
         //  are written out here.
         const auto & geo( d.h(  ).geo );
         //  The rebin counts phi as axis 2 and the polar

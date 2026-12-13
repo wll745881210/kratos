@@ -45,8 +45,10 @@ __host__ void fld_t::setup
         cg_x .init( f_new, n_ceff, n_gh, 3, 1 );
     if( need_ni_proj )
     {
-        //  No ghost ring:  the projection's kernels index the
-        //  potential by the real cells only ( see mg_cc_lam ).
+        //  No ghost ring: the projection's kernels index
+        //  the
+        //  potential by the real cells only ( see mg_cc_lam
+        //  ).
         idx_t none( idx_t::null(  ) );
         phi  .init( f_new, geo.n_ceff, none, 1, 1 );
         prhs .init( f_new, geo.n_ceff, none, 1, 1 );
@@ -86,18 +88,42 @@ __host__ void fld_t::free( const f_free_t & f_free )
 
 __host__ void fld_t::read ( const  f_read_t & f_r )
 {
-    return bf.read ( f_r, prefix(  ) + "bf_" );    
+    bf.read ( f_r, prefix(  ) + "bf_" );
+    //  The edge state of the implicit non-ideal leg does
+    //  not
+    //  follow from the fields: the leg's next right-hand
+    //  side
+    //  is M1 a, and a restart that rebuilt it from bf would
+    //  start from another state.  It is stored beside them.
+    //  A snapshot written before that has no entry for it,
+    //  and
+    //  the leg bridges one from bf then (
+    //  driver_t::_bridge_in
+    //  bridges an all-zero state only ).
+    if( need_ni_ee )
+        a_edge.read( f_r, prefix(  ) + "a_edge_" );
+    return;
 }
 
 __host__ void fld_t::write( const f_write_t & f_w )
 {
-    return bf.write( f_w, prefix(  ) + "bf_" );
+    bf.write( f_w, prefix(  ) + "bf_" );
+    if( need_ni_ee )
+        a_edge.write( f_w, prefix(  ) + "a_edge_" );
+    return;
 };
 
 __host__ void fld_t::copy_to
 ( const f_cp_t & f_cp, fld_t & tgt ) const
 {
-    return bf.cp_to( tgt.bf, f_cp );
+    bf.cp_to( tgt.bf, f_cp );
+    //  The edge state is part of the state the snapshot
+    //  carries ( read / write above ):  the upload after a
+    //  restart,  and the download before an output,  go
+    //  through this copy.
+    if( need_ni_ee )
+        a_edge.cp_to( tgt.a_edge, f_cp );
+    return;
 }
 
 };                              // namespace dynamics::mhd

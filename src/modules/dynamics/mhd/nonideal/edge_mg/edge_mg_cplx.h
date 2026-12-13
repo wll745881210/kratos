@@ -1,32 +1,20 @@
 #pragma once
 
 #include <vector>
+#include "../../../../../utilities/mapping/mapping.h"
 
 #include "../../../../../../src/types.h"
+#include "../../../../../utilities/mapping/mapping.h"
 
-////////////////////////////////////////////////////////////
-//  The cubical cell complex of ONE block, on the node set.
-//
-//  Nodes are indexed by the node set,  edges by (lower node,
-//  direction),  faces by (lower node,  normal),  cells by the
-//  cell index,  and periodicity is the identification of node
-//  indices modulo n.  d1 d0 = 0 and d2 d1 = 0 are then
-//  integer identities,  not approximations ( the boundary of
-//  a boundary is empty ).
-//
-//  Conventions:
-//
-//    NN[ a ]   = n[ a ]  if periodic  else  n[ a ] + 1
-//    edge (a)  : i_a in [0, n_a),  transverse in [0, NN)
-//    face (a)  : i_a in [0, n_a  if periodic else n_a + 1),
-//                transverse in [0, n)
-//    cell      : all in [0, n)
-//
-//  Index order inside a direction:  axis 0 fastest,  as in
-//  the rest of Kratos.
-//
-//  This class is host-only ( it holds no pointers, so it is
-//  also copyable to the device if a kernel ever needs it ).
+//  The cubical cell complex of one block on the node set:
+//  nodes,
+//  edges ( lower node, direction ), faces ( lower node,
+//  normal ),
+//  cells; periodicity is node identification mod n. d1 d0 =
+//  0
+//  and d2 d1 = 0 are integer identities. Pole folding
+//  collapses
+//  a pole ring's phi slots to one node.
 
 namespace mhd_ee::ni::edge_mg
 {
@@ -56,21 +44,32 @@ struct cplx_t
     //  every theta
     //  wedge is bit-for-bit unchanged.
     int      pole[ 2 ];
+    //  wall[a][s]:  face s of axis a of THIS block is a
+    //  physical wall.  A block alone along a periodic axis
+    //  has no wall there;  a block behind another block has
+    //  none either,  be the axis never so non-periodic:
+    //  the interface of two blocks is not a wall.  Untold,
+    //  setup( ) walls the block wherever it is not
+    //  periodic,  the rule of a mesh of one block.
+    int      wall[ 3 ][ 2 ];
 
     ////////// Functions //////////
     __host__ __device__ int wrap
     ( const int & a, const int & q ) const
     {
         const int N = int( NN[ q ] );
-        int v = a % N;
+        int dm_q, v;
+        utils::divmod( dm_q, v, a, N );
         return v < 0 ? v + N : v;
     };
 
     //  POLE FOLDING: on a pole ring every phi slot is the
     //  SAME physical node, so the index folds to k = 0. The
-    //  node lattice keeps its size ( the folded slots simply
+    //  node lattice keeps its size ( the folded slots
+    //  simply
     //  become unreachable ), which keeps every offset table
-    //  and the device arithmetic unchanged; the consumers that
+    //  and the device arithmetic unchanged; the consumers
+    //  that
     //  must know about degeneracy use degenerate_e() below.
     //
     //  pole[0] / pole[1] are set when the theta axis has NO
@@ -124,11 +123,18 @@ struct cplx_t
             if( q == a )
             {
                 const int na = int( n[ a ] );
-                iq = per[ a ] ? ( iq % na ) : iq;
+                if( per[ a ] )
+                {
+                    int dm_q, dm_r;
+                    utils::divmod( dm_q, dm_r, iq, na );
+                    iq = dm_r;
+                }
             }
             else
             {
-                iq = iq % int( n[ q ] );
+                int dm_q, dm_r;
+                utils::divmod( dm_q, dm_r, iq, int( n[ q ] ) );
+                iq = dm_r;
             }
             v += iq * st_f[ a ][ q ];
         }
@@ -144,8 +150,8 @@ struct cplx_t
         int k = 0;
         for( int a = 0; a < 3; ++ a )
         {
-            const int b = ( a + 1 ) % 3;
-            const int l = ( a + 2 ) % 3;
+            const int b = utils::mod3( a + 1 );
+            const int l = utils::mod3( a + 2 );
             for( int sb = 0; sb < 2; ++ sb )
             {
                 for( int sl = 0; sl < 2; ++ sl )
@@ -201,7 +207,10 @@ struct cplx_t
             return false;
         }
         idx_t hd( nd );
-        hd[ 2 ] = ( int( hd[ 2 ] ) + 1 ) % int( NN[ 2 ] );
+        int dm_q, dm_r;
+        utils::divmod( dm_q, dm_r, int( hd[ 2 ] ) + 1,
+                       int( NN[ 2 ] ) );
+        hd[ 2 ] = dm_r;
         return node( nd ) == node( hd );
     };
 
@@ -210,7 +219,8 @@ struct cplx_t
 
     __host__ void setup
     ( const idx_t & n_cell_eff, const bool ( & p )[ 3 ],
-      const bool & pole_lo, const bool & pole_hi );
+      const bool & pole_lo, const bool & pole_hi,
+      const int ( * w )[ 2 ] = nullptr );
 
     ////////// Incidence ( host ) //////////
     //  d0: edges -> nodes, +1 at the head, -1 at the tail.
@@ -226,7 +236,8 @@ struct cplx_t
     //  axis the last edge of the row has its head at index
     //  n_a,  which is the same physical node as 0 but a
     //  different coordinate -- anything that turns an edge
-    //  into a geometric vector ( the linear-field probe,  the
+    //  into a geometric vector ( the linear-field probe,
+    //  the
     //  write-back metric ) must use this form.
     __host__ __device__ void edge_key
     ( const int & e, int & a, idx_t & nd ) const
@@ -242,7 +253,10 @@ struct cplx_t
         a_off -= off_e[ a ];
         for( int q = 0; q < 3; ++ q )
         {
-            nd[ q ] = ( a_off / st_e[ a ][ q ] ) % dim_e[ a ][ q ];
+            int dm_q, dm_r;
+            utils::divmod( dm_q, dm_r, a_off / st_e[ a ][ q ],
+                           dim_e[ a ][ q ] );
+            nd[ q ] = dm_r;
         }
         return;
     };
@@ -294,7 +308,10 @@ struct cplx_t
         a_off -= off_f[ a ];
         for( int q = 0; q < 3; ++ q )
         {
-            nd[ q ] = ( a_off / st_f[ a ][ q ] ) % dim_f[ a ][ q ];
+            int dm_q, dm_r;
+            utils::divmod( dm_q, dm_r, a_off / st_f[ a ][ q ],
+                           dim_f[ a ][ q ] );
+            nd[ q ] = dm_r;
         }
         return;
     };
@@ -309,58 +326,135 @@ struct cplx_t
     __host__ void d1_row
     ( const int & f, int ( & ed )[ 4 ], int ( & sg )[ 4 ],
       int & nz ) const;
-};
 
-//  A primal edge lying IN a physical wall: its direction is
-//  tangential to that wall and its lower node is on either
-//  wall.  For bc_edge = 2 ( n x B = 0 ) its line
-//  integral is a homogeneous Dirichlet datum, not a solver
-//  unknown.
-__host__ __device__ inline bool wall_tangent_e
-( const cplx_t & c, const int & e )
-{
-    int   a( 0 );
-    idx_t nd( 0 );
-    c.edge_key( e, a, nd );
-    for( int q = 0; q < 3; ++ q )
+    //  The flat cell index of the per-cell area array:
+    //      ic = ( i2*n1 + i1 ) * n0 + i0
+    __host__ idx_t cell_idx( const int & ic ) const;
+
+    //  A primal edge lying IN a physical wall: tangential
+    //  to
+    //  that wall with its lower node on it. For bc_edge = 2
+    //  its
+    //  line integral is a homogeneous Dirichlet datum.
+    //  Reads
+    //  the wall flags,  not the periodic flags.
+    __host__ __device__ bool wall_tangent_e( const int & e ) const
     {
-        if( q == a || c.per[ q ] )
+        int   a( 0 );
+        idx_t nd( 0 );
+        edge_key( e, a, nd );
+        for( int q = 0; q < 3; ++ q )
         {
-            continue;
+            if( q == a )
+            {
+                continue;
+            }
+            const bool lo = int( nd[ q ] ) == 0
+                         && wall[ q ][ 0 ] != 0;
+            const bool hi = int( nd[ q ] ) == int( n[ q ] )
+                         && wall[ q ][ 1 ] != 0;
+            if( lo || hi )
+            {
+                return true;
+            }
         }
-        if( int( nd[ q ] ) == 0
-         || int( nd[ q ] ) == int( c.n[ q ] ) )
-        {
-            return true;
-        }
-    }
-    return false;
+        return false;
+    };
 };
 
-//  The live-dof mask of a 1-form space:  a DEGENERATE edge (
-//  zero length,  on a pole ring ) is not a degree of freedom,
-//  so keep = 0 there and comp compacts the rest.  Everything
-//  that scatters into a global vector must go through comp --
-//  otherwise the degenerate rows are structurally zero and the
+//  The live-dof mask of a 1-form space: a DEGENERATE edge (
+//  zero length, on a pole ring ) is not a degree of
+//  freedom,
+//  so keep = 0 there and comp compacts the rest. Everything
+//  that scatters into a global vector must go through comp
+//  --
+//  otherwise the degenerate rows are structurally zero and
+//  the
 //  operator is singular.
-//  The compact numbering is a CONVENTION:  every object that
-//  enters the operator ( M1, K, G, C, P, the nodewise sites )
+//  The compact numbering is a CONVENTION: every object that
+//  enters the operator ( M1, K, G, C, P, the nodewise sites
+//  )
 //  addresses the compact space through `comp`,  so a
 //  PERMUTATION here is transparent to all of them.
 //
-//  `site_major` permutes it so that the up-to-three edges of
+//  `site_major` permutes it so that the up-to-three edges
+//  of
 //  one NODE get CONSECUTIVE compact indices:  the nodewise
-//  smoother then reads three consecutive CSR rows instead of
+//  smoother then reads three consecutive CSR rows instead
+//  of
 //  three scattered ones,  which is the only remaining
 //  limiter of that kernel.
-__host__ void make_keep
-( const cplx_t & c, std::vector< int > & keep,
-  std::vector< int > & comp, int & n_compact,
-  const bool & site_major = false, const int & bc_edge = 0 );
+////////////////////////////////////////////////////////////
+//  The numbering policy of a space: a dropped DOF is either
+//  compacted out,  kept with an identity row,  or left raw.
+enum class drop_t : int
+{
+    compact  = 0,
+    identity = 1,
+    raw      = 2,
+};
 
-//  the same mask for the 2-form ( face ) space
-__host__ void make_keep_face
-( const cplx_t & c, std::vector< int > & keep,
-  std::vector< int > & comp, int & n_compact );
+////////////////////////////////////////////////////////////
+//  The live-dof mask and compact numbering of one space.  A
+//  DEGENERATE edge ( zero length, on a pole ring ) is not a
+//  degree of freedom: keep = 0 there, comp compacts the
+//  rest.
+//  Everything that scatters into a global vector goes
+//  through
+//  comp. `site_major` permutes the numbering so the edges
+//  of
+//  one node get consecutive compact indices.
+struct dof_map_t
+{
+    ////////// Data //////////
+    std::vector< int > keep;   // 1 = live dof
+    std::vector< int > comp;   // dof -> compact,  -1 = dropped
+    int             n_compact;
+    ////////// Functions //////////
+    __host__ dof_map_t(  );
+    __host__ void make
+    ( const cplx_t & c, const bool & site_major = false,
+      const int & bc_edge = 0 );
+    //  the same mask for the 2-form ( face ) space
+    __host__ void make_face( const cplx_t & c );
+    //  A right-hand side on the RAW edges -> the operator's
+    //  numbering ( dropped entries removed or zeroed ).
+    __host__ void reduce_rhs
+    ( const int & n_edge, const drop_t & mode,
+      const std::vector< float_t > & b_raw,
+      std::vector< float_t > & b ) const;
+    //  A solution in the operator's numbering -> the RAW
+    //  edges.
+    template< class x_T, class xr_T >
+    __host__ void expand_sol
+    ( const int & n_edge, const drop_t & mode,
+      const std::vector< x_T > & x, std::vector< xr_T > & x_raw ) const;
+    //  Per compact dof,  the number of cells that touch it.
+    __host__ std::vector< int > cnt( const cplx_t & c ) const;
+};
+
+template< class x_T, class xr_T >
+__host__ inline void dof_map_t::expand_sol
+( const int & n_edge, const drop_t & mode,
+  const std::vector< x_T > & x, std::vector< xr_T > & x_raw ) const
+{
+    x_raw.assign( std::size_t( n_edge ), 0. );
+    if( mode == drop_t::compact )
+    {
+        for( int e = 0; e < n_edge; ++ e )
+        {
+            if( comp[ e ] >= 0 && comp[ e ] < int( x.size(  ) ) )
+            {
+                x_raw[ e ] = x[ comp[ e ] ];
+            }
+        }
+        return;
+    }
+    for( int e = 0; e < n_edge && e < int( x.size(  ) ); ++ e )
+    {
+        x_raw[ e ] = x[ e ];
+    }
+    return;
+};
 
 };  // namespace edge_mg

@@ -15,12 +15,14 @@
 namespace mhd_ee::ni::edge_mg
 {
 
-__host__ bool geo_sph_from
+__host__ bool geo_sph_t::from
 ( const geo_t & geo, const geo_t & geo_d, geo_sph_t & g )
 {
-    //  the TYPE check first: without it a cartesian block is
-    //  happily read as a spherical one ( the uniform-grid test
-    //  passes ),  and the "wrong" answer looks like a device
+    //  the TYPE check first: without it a cartesian block
+    //  is
+    //  happily read as a spherical one ( the uniform-grid
+    //  test
+    //  passes ), and the "wrong" answer looks like a device
     //  bug rather than a dispatch bug.
     if( geo.geo_type != geo_t::spherical )
     {
@@ -34,7 +36,8 @@ __host__ bool geo_sph_from
     g.n_gh = geo.n_gh;
     //  ---- r:  the analytic path stays bit-identical,  the
     //  stretched one carries the block's face table.  The
-    //  device copy is required for the kernels;  the host copy
+    //  device copy is required for the kernels; the host
+    //  copy
     //  for the face areas and the write-back tables.
     if( geo.is_uniform[ 0 ] )
     {
@@ -85,15 +88,15 @@ __host__ bool geo_sph_from
 //  kernel,  so the device table is left null ( a device use
 //  of this object would crash instead of silently reading a
 //  host pointer ).
-__host__ bool geo_sph_from
+__host__ bool geo_sph_t::from
 ( const geo_t & geo, geo_sph_t & g )
 {
     geo_t none;
     none.n_gh = geo.n_gh;
-    return geo_sph_from( geo, none, g );
+    return from( geo, none, g );
 };
 
-__host__ bool geo_cart_from
+__host__ bool geo_cart_t::from
 ( const geo_t & geo, geo_cart_t & g )
 {
     for( int a = 0; a < 3; ++ a )
@@ -107,7 +110,7 @@ __host__ bool geo_cart_from
     }
     return true;
 };
-__host__ void pole_flags
+__host__ void geo_sph_t::pole_flags
 ( const mesh::geo_t & geo, const idx_t & n_ceff, bool & lo, bool & hi )
 {
     lo = false;
@@ -121,13 +124,42 @@ __host__ void pole_flags
     //  from  th0 + n * dth  ( that is only the uniform
     //  formula and reads a stretched theta wrong ).
     const float2_t th1 = geo.x_fc( 1, int( n_ceff[ 1 ] ) );
-    lo = sph_is_axis( th0 );
-    hi = sph_is_axis( th1 );
+    lo = is_axis( th0 );
+    hi = is_axis( th1 );
     return;
 };
-__host__ bool sph_is_axis( const float2_t & th )
+__host__ bool geo_sph_t::is_axis( const float2_t & th )
 {
-    return std::fabs( std::sin( th ) ) < float_t( 1.e-8 );
+    //  Match meshgen::sph_t::surface and the ideal CT
+    //  edge-length snap.
+    //  In particular, float pi has |sin(theta)| = 8.74e-8:
+    //  the old
+    //  1e-8 test left the south pole as an FE degree of
+    //  freedom while
+    //  CT had already assigned its face zero area.
+    return std::fabs( std::sin( th ) ) < float2_t( 1.e-6 );
+};
+
+__host__ void geo_cart_t::triad
+( const idx_t &, float_t ( & T )[ 9 ] ) const
+{
+    T[ 0 ] = 1; T[ 1 ] = 0; T[ 2 ] = 0;
+    T[ 3 ] = 0; T[ 4 ] = 1; T[ 5 ] = 0;
+    T[ 6 ] = 0; T[ 7 ] = 0; T[ 8 ] = 1;
+    return;
+};
+
+__host__ void geo_sph_t::triad
+( const idx_t & i, float_t ( & T )[ 9 ] ) const
+{
+    const float_t th = float_t( theta_centre( int( i[ 1 ] ) ) );
+    const float_t ph = float_t( phi_centre( int( i[ 2 ] ) ) );
+    const float_t st = sin( th ), ct = cos( th );
+    const float_t sp = sin( ph ), cp = cos( ph );
+    T[ 0 ] = st * cp; T[ 1 ] = st * sp; T[ 2 ] = ct;
+    T[ 3 ] = ct * cp; T[ 4 ] = ct * sp; T[ 5 ] = - st;
+    T[ 6 ] = - sp;    T[ 7 ] = cp;      T[ 8 ] = 0;
+    return;
 };
 
 };    // namespace mhd_ee::ni::edge_mg

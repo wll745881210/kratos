@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../../../device/device.h"
+#include "../../../../utilities/mapping/mapping.h"
 #include "../../../../mesh/block/block.h"
 #include "../../../../mesh/types/dat_1d.h"
 #include "../../../../mesh/boundary/boundary.h"
@@ -83,23 +84,41 @@ phys_base_t< prx_T, derived_T >::resource
     //  A thin transverse axis carries NO ghost rows in
     //  hyd.w  ( hyd_data:  n_gh[ a ] = n_ceff[ a ] > 1 ?
     //  order : 0 )  --  the 2.5D grids:  zero its band.
-    const int n_gh_a = ( geo.n_ceff[ ( axis + 1 ) % 3 ] > 1
+    const int n_gh_a = ( geo.n_ceff[ utils::mod3( axis + 1 ) ] > 1
                        ? geo.n_gh : 0 );
-    const int n_gh_b = ( geo.n_ceff[ ( axis + 2 ) % 3 ] > 1
+    const int n_gh_b = ( geo.n_ceff[ utils::mod3( axis + 2 ) ] > 1
                        ? geo.n_gh : 0 );
-    const int n_bl   = geo.n_ceff[ ( axis + 2 ) % 3 ]
+    const int n_bl   = geo.n_ceff[ utils::mod3( axis + 2 ) ]
                      + 2 * n_gh_b;
 
-    const int n_ce   = geo.n_ceff[ ( axis + 1 ) % 3 ] ;
+    const int n_ce   = geo.n_ceff[ utils::mod3( axis + 1 ) ] ;
     if( n_th_lim < 2 * geo.n_gh )
         throw std::runtime_error( "Insufficient n_th_lim "
                                   "for MHD boundaries." );
-    const int  n_th  = std::min( n_ce, n_th_lim );
-    if( n_ce % n_th != 0 )
+    const int s_per_th = sh_per_th( b_d );
+    int n_th = std::min( n_ce, n_th_lim );
+    int dm_q, dm_r;
+    utils::divmod( dm_q, dm_r, n_ce, n_th );
+    if( dm_r != 0 )
         throw std::runtime_error( "Indivisible stride, b"
                                   "oundary::phys_base_t." );
+    //  Boundary rows are independent.  Chemistry can make
+    //  their scratch exceed the per-block hardware limit;
+    //  reduce only the block size in that case.
+    constexpr int s_sh_max = 96 * 1024;
+    while( n_th > 1 && n_th * s_per_th > s_sh_max )
+    {
+        -- n_th;
+        int wq, wr;
+        utils::divmod( wq, wr, n_ce, n_th );
+        while( wr != 0 )
+        {
+            -- n_th;
+            utils::divmod( wq, wr, n_ce, n_th );
+        }
+    }
     const int n_row  = n_ce + 2 * n_gh_a;
-    const int s_sh = n_th * sh_per_th( b_d );
+    const int s_sh = n_th * s_per_th;
     //  Each thread covers one row, ghost rows included:
     //  the grid is padded to cover them all regardless of
     //  the thread count ( thin transverse slabs ).

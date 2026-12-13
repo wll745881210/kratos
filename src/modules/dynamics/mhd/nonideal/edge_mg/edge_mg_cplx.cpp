@@ -1,4 +1,5 @@
 #include "edge_mg_cplx.h"
+#include "../../../../../utilities/mapping/mapping.h"
 
 #include <algorithm>
 #include <tuple>
@@ -6,11 +7,19 @@
 namespace mhd_ee::ni::edge_mg
 {
 
+__host__ dof_map_t::dof_map_t(  )
+{
+    n_compact = 0;
+    return;
+};
+
+
 ////////////////////////////////////////////////////////////
 //  The host half of the cell complex.
 //
 //  `setup` builds the offset/stride tables,  `d0_row` and
-//  `d1_row` give the incidence rows ( d1 d0 = 0 is an integer
+//  `d1_row` give the incidence rows ( d1 d0 = 0 is an
+//  integer
 //  identity,  so they can be inspected directly ),  and the
 //  two `make_keep_*` build the live-dof masks.
 //
@@ -28,7 +37,8 @@ __host__ void cplx_t::setup
 
 __host__ void cplx_t::setup
 ( const idx_t & n_cell_eff, const bool ( & p )[ 3 ],
-  const bool & pole_lo, const bool & pole_hi )
+  const bool & pole_lo, const bool & pole_hi,
+  const int ( * w )[ 2 ] )
 {
     pole[ 0 ] = pole_lo ? 1 : 0;
     pole[ 1 ] = pole_hi ? 1 : 0;
@@ -37,6 +47,14 @@ __host__ void cplx_t::setup
     {
         per[ a ] = p[ a ] ? 1 : 0;
         NN[ a ]  = per[ a ] ? n[ a ] : ( n[ a ] + 1 );
+        //  Untold,  a block has walls wherever it is not
+        //  periodic --  the rule of a mesh of one block.
+        for( int s = 0; s < 2; ++ s )
+        {
+            wall[ a ][ s ]
+                = w ? ( w[ a ][ s ] ? 1 : 0 )
+                    : ( per[ a ] ? 0 : 1 );
+        }
     }
     n_node = int( NN[ 0 ] ) * int( NN[ 1 ] ) * int( NN[ 2 ] );
     n_cell = int( n[ 0 ] ) * int( n[ 1 ] ) * int( n[ 2 ] );
@@ -87,7 +105,10 @@ __host__ void cplx_t::d0_row
     idx_t nd_( 0 );
     for( int q = 0; q < 3; ++ q )
     {
-        nd_[ q ] = ( a_off / st_e[ a ][ q ] ) % dim_e[ a ][ q ];
+        int dq, dr;
+        utils::divmod( dq, dr, a_off / st_e[ a ][ q ],
+                       dim_e[ a ][ q ] );
+        nd_[ q ] = dr;
     }
     if( int( NN[ a ] ) == 1 )
     {
@@ -96,7 +117,9 @@ __host__ void cplx_t::d0_row
     }
     idx_t tail( nd_ );
     idx_t head( nd_ );
-    head[ a ] = ( head[ a ] + 1 ) % int( NN[ a ] );
+    int dq, dr;
+    utils::divmod( dq, dr, head[ a ] + 1, int( NN[ a ] ) );
+    head[ a ] = dr;
     nz = 2;
     nd[ 0 ] = node( tail );
     sg[ 0 ] = -1;
@@ -122,11 +145,14 @@ __host__ void cplx_t::d1_row
     idx_t nd_( 0 );
     for( int q = 0; q < 3; ++ q )
     {
-        nd_[ q ] = ( f_off / st_f[ b_ ][ q ] ) % dim_f[ b_ ][ q ];
+        int dq, dr;
+        utils::divmod( dq, dr, f_off / st_f[ b_ ][ q ],
+                       dim_f[ b_ ][ q ] );
+        nd_[ q ] = dr;
     }
     const int a = b_;
-    const int b = ( a + 1 ) % 3;
-    const int l = ( a + 2 ) % 3;
+    const int b = utils::mod3( a + 1 );
+    const int l = utils::mod3( a + 2 );
     idx_t cn[ 4 ];
     cn[ 0 ] = nd_;
     cn[ 1 ] = nd_;
@@ -156,10 +182,8 @@ __host__ void cplx_t::d1_row
     return;
 };
 
-__host__ void make_keep
-( const cplx_t & c, std::vector< int > & keep,
-  std::vector< int > & comp, int & n_compact,
-  const bool & site_major, const int & bc_edge )
+__host__ void dof_map_t::make
+( const cplx_t & c, const bool & site_major, const int & bc_edge )
 {
     keep.assign( c.n_edge, 1 );
     comp.assign( c.n_edge, -1 );
@@ -171,7 +195,7 @@ __host__ void make_keep
         for( int e = 0; e < c.n_edge; ++ e )
         {
             if( c.degenerate_e( e )
-             || ( bc_edge == 2 && wall_tangent_e( c, e ) ) )
+             || ( bc_edge == 2 && c.wall_tangent_e( e ) ) )
             {
                 keep[ e ] = 0;
                 continue;
@@ -201,9 +225,7 @@ __host__ void make_keep
     return;
 };
 
-__host__ void make_keep_face
-( const cplx_t & c, std::vector< int > & keep,
-  std::vector< int > & comp, int & n_compact )
+__host__ void dof_map_t::make_face( const cplx_t & c )
 {
     keep.assign( c.n_face, 1 );
     comp.assign( c.n_face, -1 );
@@ -218,6 +240,72 @@ __host__ void make_keep_face
         comp[ f ] = n_compact ++;
     }
     return;
+};
+
+__host__ idx_t cplx_t::cell_idx( const int & ic ) const
+{
+    int q0, r0, q1, r1;
+    utils::divmod( q0, r0, ic, int( n[ 0 ] ) );
+    utils::divmod( q1, r1, q0, int( n[ 1 ] ) );
+    return idx_t( r0, r1, q1 );
+};
+
+__host__ void dof_map_t::reduce_rhs
+( const int & n_edge, const drop_t & mode,
+  const std::vector< float_t > & b_raw, std::vector< float_t > & b ) const
+{
+    if( mode == drop_t::compact )
+    {
+        int nc( 0 );
+        for( int e = 0; e < n_edge; ++ e )
+        {
+            if( comp[ e ] + 1 > nc )
+            {
+                nc = comp[ e ] + 1;
+            }
+        }
+        b.assign( std::size_t( nc ), 0. );
+        for( int e = 0; e < n_edge; ++ e )
+        {
+            if( comp[ e ] >= 0 )
+            {
+                b[ comp[ e ] ] = b_raw[ e ];
+            }
+        }
+        return;
+    }
+    b = b_raw;
+    for( int e = 0; e < n_edge; ++ e )
+    {
+        if( keep[ e ] == 0 )
+        {
+            b[ e ] = 0.;
+        }
+    }
+    return;
+};
+
+__host__ std::vector< int > dof_map_t::cnt( const cplx_t & c ) const
+{
+    std::vector< int > cnt_l( std::size_t( n_compact ), 0 );
+    for( int ic = 0; ic < c.n_cell; ++ ic )
+    {
+                int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
+        int ge[ 12 ];
+        c.cell_edges( i, ge );
+        for( int e = 0; e < 12; ++ e )
+        {
+            const int g = ge[ e ];
+            if( keep[ g ] != 0 && comp[ g ] >= 0 )
+            {
+                cnt_l[ std::size_t( comp[ g ] ) ] += 1;
+            }
+        }
+    }
+    return cnt_l;
 };
 
 };    // namespace mhd_ee::ni::edge_mg

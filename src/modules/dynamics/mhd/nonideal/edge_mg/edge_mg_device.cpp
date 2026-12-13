@@ -25,38 +25,38 @@ rhs_m12_t::resource( const int & n_th_lim ) const
     return std::make_tuple( dim3( ( n + t - 1 ) / t ), dim3( t ), 0 );
 };
 
-__host__ void upload_csr
-( device::base_t & dev, const csr_t & A, dev_csr_t & d )
+__host__ void dev_csr_t::upload
+( device::base_t & dev, const csr_t & A )
 {
-    d.n    = A.n;
-    d.ncol = A.ncol;
-    d.ptr = ( int    * ) dev.f_malloc( sizeof( int ) * A.ptr.size(  ) );
-    d.idx = ( int    * ) dev.f_malloc( sizeof( int ) * A.idx.size(  ) );
-    d.val = ( float_t * ) dev.f_malloc( sizeof( float_t ) *
+    n    = A.n;
+    ncol = A.ncol;
+    ptr = ( int    * ) dev.f_malloc( sizeof( int ) * A.ptr.size(  ) );
+    idx = ( int    * ) dev.f_malloc( sizeof( int ) * A.idx.size(  ) );
+    val = ( float_t * ) dev.f_malloc( sizeof( float_t ) *
         A.val.size(  ) );
-    dev.f_cp( d.ptr, A.ptr.data(  ), sizeof( int ) * A.ptr.size(  ) );
-    dev.f_cp( d.idx, A.idx.data(  ), sizeof( int ) * A.idx.size(  ) );
-    dev.f_cp( d.val, A.val.data(  ), sizeof( float_t ) *
+    dev.f_cp( ptr, A.ptr.data(  ), sizeof( int ) * A.ptr.size(  ) );
+    dev.f_cp( idx, A.idx.data(  ), sizeof( int ) * A.idx.size(  ) );
+    dev.f_cp( val, A.val.data(  ), sizeof( float_t ) *
         A.val.size(  ) );
     dev.sync_all_streams(  );
     return;
 };
 
-__host__ void free_csr( device::base_t & dev, dev_csr_t & d )
+__host__ void dev_csr_t::free( device::base_t & dev )
 {
-    if( d.ptr != nullptr )
+    if( ptr != nullptr )
     {
-        dev.f_free( d.ptr );
+        dev.f_free( ptr );
     }
-    if( d.idx != nullptr )
+    if( idx != nullptr )
     {
-        dev.f_free( d.idx );
+        dev.f_free( idx );
     }
-    if( d.val != nullptr )
+    if( val != nullptr )
     {
-        dev.f_free( d.val );
+        dev.f_free( val );
     }
-    d = dev_csr_t(  );
+    * this = dev_csr_t(  );
     return;
 };
 

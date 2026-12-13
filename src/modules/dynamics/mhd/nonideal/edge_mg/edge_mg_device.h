@@ -1,15 +1,18 @@
 #pragma once
 
 #include <algorithm>
+#include "../../../../../utilities/mapping/mapping.h"
 #include <tuple>
 
 #include "edge_mg_assemble.h"
+#include "../../../../../utilities/mapping/reduction.h"
 #include "edge_mg_csr.h"
 #include "edge_mg_cplx.h"
 #include "edge_mg_data.h"
 #include "edge_mg_geo.h"
 
-//  the __global__ layer of this file lives in the kernels/ subdirectory here.
+//  the __global__ layer of this file lives in the kernels/
+//  subdirectory here.
 #include "kernels/ni_mg_kernels.h"
 
 namespace device
@@ -81,12 +84,14 @@ struct blk_assemble_t
     //// the work of ONE cell
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
+        const assemble_t< geo_T > asm_{ g, c };
         if( p_eta == nullptr )
         {
-            assemble_cell< geo_T >( g, c, i, eta, p_blk[ ic ] );
+            asm_.cell( i, eta, p_blk[ ic ] );
             return;
         }
         float2_t e[ 6 ];
@@ -96,11 +101,11 @@ struct blk_assemble_t
         }
         if( p_deta != nullptr && p_xc != nullptr )
         {
-            assemble_cell< geo_T >( g, c, i, e, p_blk[ ic ],
-                                    p_deta + ic * 18, p_xc + ic * 3 );
+            asm_.cell( i, e, p_blk[ ic ],
+                       p_deta + ic * 18, p_xc + ic * 3 );
             return;
         }
-        assemble_cell< geo_T >( g, c, i, e, p_blk[ ic ] );
+        asm_.cell( i, e, p_blk[ ic ] );
         return;
     };
 
@@ -122,9 +127,11 @@ struct blk_assemble_t
 //  The RHS map   r = M12 b   ( edges <- faces )
 //
 //  This one differs from the assembly kernel:  its writes
-//  ACCUMULATE, and several cells write the same edge. On the
+//  ACCUMULATE, and several cells write the same edge. On
+//  the
 //  device that is a race unless it is an atomic add, and in
-//  float_t precision atomicAdd needs sm_60+ ( HIP-CPU emulates
+//  float_t precision atomicAdd needs sm_60+ ( HIP-CPU
+//  emulates
 //  it serially ).  The device sum order is not fixed,  so a
 //  comparison with the host must use a TOLERANCE, not byte
 //  equality.
@@ -138,9 +145,10 @@ struct rhs_m12_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ], gf[ 6 ];
         c.cell_edges( i, ge );
         c.cell_faces( i, gf );
@@ -178,17 +186,15 @@ struct dev_csr_t
     int *       ptr { nullptr };
     int *       idx { nullptr };
     float_t *    val { nullptr };
+
+    //  Move the assembled operator in and out. free tests
+    //  every
+    //  pointer, so a default-constructed ( or already freed
+    //  )
+    //  dev_csr_t is a no-op rather than a bad free.
+    __host__ void upload( device::base_t & dev, const csr_t & A );
+    __host__ void free( device::base_t & dev );
 };
-
-__host__ void upload_csr
-( device::base_t & dev, const csr_t & A, dev_csr_t & d );
-
-//  The mirror image. Every pointer is tested, so a
-//  default-constructed
-//  ( or already freed ) dev_csr_t is a no-op rather than a
-//  bad free.
-__host__ void free_csr
-( device::base_t & dev, dev_csr_t & d );
 
 ////////////////////////////////////////////////////////
 struct matvec_t
@@ -248,24 +254,30 @@ struct matvec_t_t
 //
 //      y = A x,      A = M1 + dt K
 //
-//  `_cells_dev` already leaves the 12x12 blocks on the device
-//  ( cell_blk_t,  400 floats a cell ),  so the operator can be
-//  applied as three local passes per cell -- gather the twelve
+//  `_cells_dev` already leaves the 12x12 blocks on the
+//  device
+//  ( cell_blk_t, 400 floats a cell ), so the operator can
+//  be
+//  applied as three local passes per cell -- gather the
+//  twelve
 //  edge values,  multiply the block,  scatter the twelve
-//  results -- with NO global matrix in between.  That is what
+//  results -- with NO global matrix in between. That is
+//  what
 //  makes the `nc x 1600 B` read-back disappear.
 //
 //  The numbering is the one the assembled operator uses:
 //  `comp[ e ]` is the compact index of edge e,  or -1 when
-//  `keep[ e ] == 0` ( a dropped dof,  kept out of the system
+//  `keep[ e ] == 0` ( a dropped dof, kept out of the system
 //  entirely -- the right-hand side is dropped with it ).  A
 //  block entry that meets a dropped edge contributes 0,  so
-//  the dropped row reads a = f + l only on the assembled path;
+//  the dropped row reads a = f + l only on the assembled
+//  path;
 //  here it is simply absent.
 //
 //  The scatter ACCUMULATES ( a global edge belongs to up to
-//  four cells ),  so it is an atomic add.  That is also why a
-//  comparison against the CSR matvec needs a TOLERANCE and not
+//  four cells ), so it is an atomic add. That is also why a
+//  comparison against the CSR matvec needs a TOLERANCE and
+//  not
 //  byte equality:  the order of a floating-point sum is not
 //  fixed on the device.
 
@@ -281,9 +293,10 @@ struct mf_edge_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ];
         c.cell_edges( i, ge );
         const cell_blk_t & b = p_blk[ ic ];
@@ -324,14 +337,15 @@ struct mf_edge_t
 //  `A_c = m1 + dt k` ( SPD:  M1 is a mass matrix,  K is a
 //  weighted curl-curl ),  then apply `A_c^-1` to the twelve
 //  values the cell gathers from the compact vector -- the
-//  gather/scatter rule of the matrix-free operator,  so this
+//  gather/scatter rule of the matrix-free operator, so this
 //  is one block-Jacobi sweep with NO global matrix and NO
 //  global inverse.
 //
 //  It is a DIAGONAL-BLOCK preconditioner of the compacted
 //  operator,  not the exact diagonal of it:  a live edge is
-//  shared by up to four cells,  so its assembled diagonal is
-//  a sum of contributions.  That is the standard block Jacobi.
+//  shared by up to four cells, so its assembled diagonal is
+//  a sum of contributions. That is the standard block
+//  Jacobi.
 //
 //  Cholesky ( not LU ) on purpose:  the block is SPD by
 //  construction,  and it is the same factorisation the host
@@ -350,9 +364,10 @@ struct blk_solve_t
 
     __device__ void apply( const int & ic ) const
     {
-        const idx_t i( ic % int( c.n[ 0 ] ),
-                      ( ic / int( c.n[ 0 ] ) ) % int( c.n[ 1 ] ),
-                       ic / int( c.n[ 0 ] * c.n[ 1 ] ) );
+        int q0, r0, q1, r1;
+        utils::divmod( q0, r0, ic, int( c.n[ 0 ] ) );
+        utils::divmod( q1, r1, q0, int( c.n[ 1 ] ) );
+        const idx_t i( r0, r1, q1 );
         int ge[ 12 ];
         c.cell_edges( i, ge );
         const cell_blk_t & b = p_blk[ ic ];
@@ -409,13 +424,10 @@ struct blk_solve_t
             const int g = ge[ e ];
             if( p_keep[ g ] != 0 )
             {
-                //  ACCUMULATE:  the cell blocks OVERLAP ( a live
-                //  edge belongs to up to four cells ),  so a
-                //  block-Jacobi sweep of the compacted operator
-                //  is the sum of the per-cell solves divided by
-                //  the number of contributions -- `p_cnt` below.
-                //  A plain store would make the answer depend on
-                //  the thread order.
+                //  Accumulate the overlapping per-cell
+                //  solves, then divide by
+                //  p_cnt: a plain store would depend on
+                //  thread order.
                 atomicAdd( & p_x[ p_comp[ g ] ], y[ e ] );
             }
         }
@@ -429,7 +441,7 @@ struct blk_solve_t
 
 //  The second half of a block-Jacobi sweep:  divide the
 //  accumulated per-cell solves by the number of cells that
-//  contributed.  The counts are a TOPOLOGY invariant ( which
+//  contributed. The counts are a TOPOLOGY invariant ( which
 //  cells touch a live edge ),  so they are computed once in
 //  setup and never change with dt.
 struct blk_scale_t
@@ -515,5 +527,46 @@ struct matvec_add_t
     resource( const int & n_th_lim ) const;
 };
 
+
+////////////////////////////////////////////////////////////
+//  |div b| of the CT state, one cell's contribution. Naive
+//  on
+//  purpose: it reads the very face fluxes the write-back
+//  must
+//  preserve.
+struct div_op_t
+{
+    view_t      v;
+    float_t *   p_dmax;
+    int         n0;
+    __device__ void apply( const idx_t & i ) const
+    {
+        const auto & geo = v.geo;
+        const idx_t  n   = geo.n_ceff;
+        float2_t dv( 0 );
+        for( int a = 0; a < 3; ++ a )
+        {
+            if( n[ a ] == 1 )
+            {
+                continue;      // thin / periodic wrap
+            }
+            idx_t k_lo( i );
+            idx_t k_hi( i );
+            ++ k_hi[ a ];
+            dv += float2_t( v.bf.at( k_hi )[ a ] )
+                * float2_t( geo.surface( k_hi, a ) )
+                - float2_t( v.bf.at( k_lo )[ a ] )
+                * float2_t( geo.surface( k_lo, a ) );
+        }
+        const float_t vol = geo.volume( i );
+        if( vol <= 0 )
+        {
+            return;
+        }
+        utils::atomic_max
+            ( p_dmax, float_t( __abs1( dv ) ) / vol );
+        return;
+    };
+};
 
 };  // namespace edge_mg

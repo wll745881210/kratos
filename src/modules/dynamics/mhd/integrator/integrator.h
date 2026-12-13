@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../hydro/integrator/integrator.h"
+#include "../../../../utilities/mapping/mapping.h"
 #include "data.h"
 #ifdef DBG_CT_ID_DBG
 #include "ct_id_dbg.h"
@@ -145,11 +146,13 @@ std::tuple<  dim3, dim3, int > base_t< derived_T >::resource
     const int    n_hvar = b_d. hyd. u.n_int;
     const int    n_th   = std::min( n_ceff  [ axis ],
                                     this->n_th_lim );
-    if( n_ceff[ axis ] % n_th != 0 )
+    int dm_q, dm_r;
+    utils::divmod( dm_q, dm_r, n_ceff[ axis ], n_th );
+    if( dm_r != 0 )
         throw std::runtime_error( "Indivisible stride: mhd:"
                                   ":integrator::base_t. " );
-    const int     ax_1( ( axis + 1 ) % 3 );
-    const int     ax_2( ( axis + 2 ) % 3 );
+    const int     ax_1( utils::mod3( axis + 1 ) );
+    const int     ax_2( utils::mod3( axis + 2 ) );
     int  n_bl =   n_ceff[ ax_1 ]     * n_ceff[ ax_2 ] ;
     n_bl += 2 * ( n_ceff[ ax_1 ] > 1 ? n_ceff[ ax_2 ] : 0 );
     n_bl += 2 * ( n_ceff[ ax_2 ] > 1 ? n_ceff[ ax_1 ] : 0 );
@@ -174,7 +177,9 @@ field_res( const bdt_T & b_d ) const
 {
     const int n_th = std:: min
         ( b_d.geo. n_ceff[ 0 ] , this->n_th_lim );
-    if  ( b_d.geo. n_ceff[ 0 ] % n_th != 0 )
+    int dm_q, dm_r;
+    utils::divmod( dm_q, dm_r, b_d.geo.n_ceff[ 0 ], n_th );
+    if( dm_r != 0 )
         throw std::runtime_error( "Indivisible stride: mhd"
                                   "::integrator::base_t." );
     const  dim3 n_bl ( b_d.geo.n_ceff[ 1 ] + 1,
@@ -259,11 +264,11 @@ base_t< derived_T >::calc_field( const bdt_T & b_d ) const
             //  ("axis") denote the direction of
             //  derivatives.
 
-            //  A thin axis has neither a sweep ( a_para )
-            //  nor transverse flux lines ( a_perp ): the
-            //  edge then takes the full weight from the
-            //  surviving sweep, with no bracket average
-            //  and no upwind corner correction.
+            //  A thin axis has no sweep nor transverse flux
+            //  lines: the
+            //  edge takes the full weight from the
+            //  surviving sweep, no
+            //  bracket average or upwind correction.
             const f_t w_e ( ax_1 >= n_dm || ax_2 >= n_dm
                           ? 0.5f : 0.25f );
             for( const auto & a_para : { ax_1 , ax_2 } )
@@ -326,26 +331,27 @@ base_t< derived_T >::calc_field( const bdt_T & b_d ) const
             if( i[ a ] < b_d.geo.n_ceff[ a ] )
                 ee_g[ a ] = ee[ a ];
         //  The boundary - plane advective edge EMF  ( the
-        //  r_out field anchoring ):  on an out / fre side  (
+        //  r_out field anchoring ): on an out / fre side (
         //  geo.bnd_out )  the boundary - plane edges would
-        //  otherwise keep the init ZERO  ( no functor writes
+        //  otherwise keep the init ZERO ( no functor writes
         //  them )  --  a zero - E wall that piles the wound
         //  field up against the boundary.
-        //  Pure advection,  first order,  NO ghost reads,  no
-        //  corner terms:  the interior cell's E = -( v x Bbar )
+        //  Pure advection, first order, NO ghost reads, no
+        //  corner terms: the interior cell's E = -( v x
+        //  Bbar )
         //  with v from w ( cons2prim - fresh ) and Bbar the
-        //  cell's face - average field.   Interface planes stay
-        //  untouched ( act_flx owns them ).   Inflow sides  (
+        //  cell's face - average field. Interface planes
+        //  stay
+        //  untouched ( act_flx owns them ). Inflow sides (
         //  the outflow functor's veto zeroes the normal v )
         //  degrade continuously to  E ~ 0.
         for( int  a = 0; a < 3; ++  a )
         {
             const int n( b_d.geo.n_ceff[ a ] );
-            //  Only the HIGH boundary - plane edge rows
-            //  ( i[ a ] == n )  are unwritten by the base
-            //  stencil  ( the low plane 's  i == 0  rows
-            //  are ordinary interior edges ).   No 2 -
-            //  cell axes.
+            //  Only the HIGH boundary-plane edge rows (
+            //  i[a] == n ) are
+            //  unwritten by the base stencil; no 2-cell
+            //  axes.
             if( i[ a ] != n || n < 2 )
                 continue;
             const int s( 1 );
@@ -356,21 +362,18 @@ base_t< derived_T >::calc_field( const bdt_T & b_d ) const
             type::idx_t jc( i );   -- jc[ a ];
             const auto * w
                 ( b_d.hyd.w.at( jc ) );
-            const f_t irho( f_t( 1 )
-                / fmax( f_t( w[ idx::rho ] ),
-                        f_t( 1e-30 ) ) );
             f_t v_c[ 3 ], b_c[ 3 ];
+            // Primitive momentum slots are already
+            //  velocities.
             for( int q = 0; q < 3; ++ q )
             {
-                v_c[ q ] = w[ idx::mom + q ] * irho;
+                v_c[ q ] = w[ idx::mom + q ];
                 b_c[ q ] = w[ idx::bcc + q ];
             }
-            //  The two tangential edge components  a1 /
-            //  a2  at this  a - normal boundary plane:
-            //      E_{a1} = v_a B_{a2} - v_{a2} B_a
-            //      E_{a2} = v_{a1} B_a - v_a B_{a1}
-            //  ( the  -( v x B )  cell - center value,
-            //  the ec  sign convention:   B x v ).
+            //  The two tangential edge components at this
+            //  a-normal boundary
+            //  plane: E = -( v x B ) cell-center value ( ec
+            //  sign B x v ).
             const int a1( utils::mod3( a + 1 ) );
             const int a2( utils::mod3( a + 2 ) );
             ee_g[ a1 ] =   v_c[ a  ] * b_c[ a2 ]
@@ -415,15 +418,11 @@ void base_t   < derived_T >::intg_field
                 continue;
             msk |= 1u << a;
 
-            //  A thin axis ( >= n_dim, kept last by
-            //  convention ) has no variation along it:
-            //  the curl pair spanning that axis vanishes
-            //  identically and its ee layer is never
-            //  computed, so drop the pair instead of
-            //  reading it. The thin face family's area
-            //  is not in sfc0 ( meshgen fills only the
-            //  active axes ); the inline dx_f product
-            //  reproduces surface( ) exactly.
+            //  A thin axis has no variation: its curl pair
+            //  vanishes and
+            //  its ee layer is never computed -- drop the
+            //  pair. The inline
+            //  dx_f product reproduces surface().
             const bool th_1 ( ax_1 >= n_dm );
             const bool th_2 ( ax_2 >= n_dm );
             auto & db( db_v[ a ] );
@@ -445,11 +444,11 @@ void base_t   < derived_T >::intg_field
             db -= ( f2_t )( ee.at( i )[ ax_1 ] *
                     self.edg_f ( ax_1, i, geo ) );
             --  i [ ax_2 ];
-            //  Faces of zero or negative area carry no
-            //  flux: the polar theta-faces ( sin theta =
-            //  0; the south pole goes negative in float )
-            //  are gauge and keep their initial value.
-            //  The BC owns them.
+            //  Zero / negative-area faces ( polar
+            //  theta-faces ) carry no
+            //  flux; they are gauge and keep their initial
+            //  value ( the BC
+            //  owns them ).
             const auto sfc ( a >= n_dm
                            ? self.sfc_thin ( a, i, geo )
                            : geo.surface ( i, a ) );
@@ -535,8 +534,10 @@ __global__ void thin_axis_sync_k( const bdt_T b_d )
             continue;
         type::idx_t i;
         i[ a  ] = 0;
-        i[ a1 ] =   t % N1 - g;
-        i[ a2 ] =   t / N1 - g;
+        int q, r;
+        utils::divmod( q, r, t, N1 );
+        i[ a1 ] = r - g;
+        i[ a2 ] = q - g;
         auto * d0( b_d.fld.bf.at( i ) );
         for( int k = -g; k <= g; ++ k )
         {
@@ -581,9 +582,9 @@ __host__  void base_t< derived_T > ::intg_flx
             continue;
         const int g( b_d.geo.n_gh );
         n_t = std::max
-            ( n_t, ( int( b_d.geo.n_ceff[ ( a + 1 ) % 3 ] )
+            ( n_t, ( int( b_d.geo.n_ceff[ utils::mod3( a + 1 ) ] )
                      + 2 * g )
-                 * ( int( b_d.geo.n_ceff[ ( a + 2 ) % 3 ] )
+                 * ( int( b_d.geo.n_ceff[ utils::mod3( a + 2 ) ] )
                      + 2 * g ) );
     }
     if( n_t > 0 )

@@ -37,7 +37,8 @@ struct fld_t
     //  preconditioned Richardson.  Same lattice as e_dif /
     //  j_edge.
     dat_3d_t<  f_t > e_diag;
-    //  The HX/AMS auxiliary space -- NODAL ( corner ) arrays on
+    //  The HX/AMS auxiliary space -- NODAL ( corner )
+    //  arrays on
     //  the same box as e_dif:  nod_w = G_inc^T b ( the
     //  auxiliary right - hand side ),  nod_p = the nodal
     //  potential being solved for.
@@ -51,12 +52,16 @@ struct fld_t
     //  single slice ).   Allocated only for the implicit
     //  nonideal mode ( implicit.h ).
     dat_3d_t< f2_t > cg_x;
-    //  Divergence - projection scratch:  the potential and its
+    //  Divergence - projection scratch: the potential and
+    //  its
     //  Jacobi partner,  plus the face - flux imbalance
-    //  S = V ( D.B )  the projection solves for.  All three are
-    //  float2_t ( the face field already is ) and they carry NO
+    //  S = V ( D.B ) the projection solves for. All three
+    //  are
+    //  float2_t ( the face field already is ) and they
+    //  carry NO
     //  ghost ring -- an out - of - mesh potential is 0 (
-    //  Dirichlet ) and the curvilinear phi axis is periodic.
+    //  Dirichlet ) and the curvilinear phi axis is
+    //  periodic.
     dat_3d_t< f2_t > phi;
     dat_3d_t< f2_t > prhs;
     //  Edge-centred implicit tensor diffusion

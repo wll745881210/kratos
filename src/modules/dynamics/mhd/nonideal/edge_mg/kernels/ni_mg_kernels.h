@@ -1,14 +1,16 @@
-//  ni_mg_kernels.h -- the __global__ layer of the matrix-free multigrid kernels.
-//  Only kernels live here ( the project rule:  `__global__` appears nowhere else ).
+//  ni_mg_kernels.h -- the __global__ layer of the
+//  matrix-free multigrid kernels.
+//  Only kernels live here ( the project rule: `__global__`
+//  appears nowhere else ).
 #pragma once
 
 namespace mhd_ee::ni::edge_mg
 {
 
 
-//============================================================
+//==========================================================
 //  from edge_mg_dev_vec.h
-//============================================================
+//==========================================================
 
 template< class op_T >
 __global__ void real_dot_batch_part_k
@@ -50,9 +52,9 @@ __global__ void real_k( const op_T op, const int n )
     return;
 };
 
-//============================================================
+//==========================================================
 //  the device-vector primitives ( see edge_mg_dev_vec.h )
-//============================================================
+//==========================================================
 
 template< class op_T >
 __global__ void dot_part_k( const op_T op, const int n_blk )
@@ -76,9 +78,9 @@ __global__ void v_k( const op_T op, const int n )
     return;
 };
 
-//============================================================
+//==========================================================
 //  from edge_mg_device.h
-//============================================================
+//==========================================================
 
 template< class op_T >
 __global__ void matvec_k( const op_T op, const int n )
@@ -175,9 +177,9 @@ __global__ void blk_assemble_k( const op_T op, const int n_cell )
     return;
 };
 
-//============================================================
+//==========================================================
 //  from edge_mg_mf.h
-//============================================================
+//==========================================================
 
 template< class op_T >
 __global__ void expand_a_k( const op_T op, const int n_edge )
