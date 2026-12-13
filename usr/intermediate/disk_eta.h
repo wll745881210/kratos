@@ -671,16 +671,11 @@ struct disk_eta_ni_t : disk_eta_t
 {
     __host__ void read( const input & args )
     {
+        //  Chemistry reads the shared EOS at enrollment and
+        //  again at initialization.  Rebuild the provider so
+        //  ion tables are not appended twice.
+        * this = disk_eta_ni_t(  );
         disk_eta_t::read( args );
-        //  The double - diffusion guard:  when the implicit
-        //  mg_cc module owns the diffusivity,  the CHEMISTRY
-        //  bridge part of this provider must go silent ( the
-        //  mg_cc freeze reads the same provider object via
-        //  mg_cc_t = mg_cc_diffusion_t< prx_cc_t, disk_eta_t >
-        //  and keeps the ring / funnel ADDITIONS --  those are
-        //  the inner - region B_phi winding damper and MUST
-        //  stay inside the implicit operator ).   The EXPLICIT
-        //  sweep itself is killed in ni_t::init ( mg_cc_eta_var ).
         if( args.get< int >( "nonideal", "mg_cc_eta_var",
                              0 ) )
             on = false;

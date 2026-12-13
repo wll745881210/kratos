@@ -64,6 +64,20 @@ struct base_t
         return 1 / ( gamma - 1 );
     };  // In units of ( kb / molecule )
 
+    template< class bdt_T, class idx_T, class u_T >
+    __device__ void sync_aux
+    ( const bdt_T &, const idx_T &, u_T * ) const { return; };
+
+    // Chemistry supplies its thermal increment when an auxiliary
+    // energy variable needs the old and new thermal states.
+    template< class bdt_T, class idx_T, class u_T, class de_T >
+    __device__ void sync_aux
+    ( const bdt_T & b_d, const idx_T & i, u_T * u,
+      const de_T & ) const
+    {
+        return sync_aux( b_d, i, u );
+    };
+
     __host__ virtual void free( device::base_t & f ) {  };
 };
 

@@ -37,6 +37,32 @@ __device__ __forceinline__ bool guard_bad
     return ! ( v - v == 0 );
 };
 
+//  CUDA has atomicExch for float but not double.  Exchange
+//  the bit representation so the diagnostic works at either
+//  precision without changing the accumulator layout.
+__device__ __forceinline__ void guard_exch
+( type::float_t * p, const type::float_t & v )
+{
+    if constexpr( sizeof( type::float_t ) == sizeof( float ) )
+        atomicExch( reinterpret_cast< float * >( p ),
+                    static_cast< float >( v ) );
+    else
+    {
+        static_assert( sizeof( type::float_t )
+                       == sizeof( unsigned long long ) );
+        union bits_t
+        {
+            type::float_t f;
+            unsigned long long u;
+        };
+        bits_t bits;
+        bits.f = v;
+        atomicExch( reinterpret_cast
+                    < unsigned long long * >( p ), bits.u );
+    }
+    return;
+};
+
 //  acc layout:  [ 0 ] = bad - cell count;  [ 1..3 ] =
 //  i + 1 of a first bad cell ( 0 = none );  [ 4 ] =
 //  field code ( n >= 0:  hyd.u slot n;  -1 - a:  fld.bf
@@ -51,11 +77,11 @@ __device__ __forceinline__ void guard_report
     atomicAdd ( p_acc, type::float_t( 1 ) );
     if( p_acc[ 1 ] != 0 )
         return;
-    atomicExch( p_acc + 1, type::float_t( i[ 0 ] + 1 ) );
-    atomicExch( p_acc + 2, type::float_t( i[ 1 ] + 1 ) );
-    atomicExch( p_acc + 3, type::float_t( i[ 2 ] + 1 ) );
-    atomicExch( p_acc + 4, type::float_t( code ) );
-    atomicExch( p_acc + 5, type::float_t( v ) );
+    guard_exch( p_acc + 1, type::float_t( i[ 0 ] + 1 ) );
+    guard_exch( p_acc + 2, type::float_t( i[ 1 ] + 1 ) );
+    guard_exch( p_acc + 3, type::float_t( i[ 2 ] + 1 ) );
+    guard_exch( p_acc + 4, type::float_t( code ) );
+    guard_exch( p_acc + 5, type::float_t( v ) );
     return;
 };
 

@@ -39,8 +39,17 @@ struct solver_t : public ::chemistry::solver::default_t
     < cor_T, dat_T, solver_t< cor_T, dat_T, derived_T > >;
 
     int n_hv;
+    int skip_failed{ 0 };
 
     ////////// Functions //////////
+    __host__ void init( const input & args,
+                        ::chemistry::base_t & mod ) override
+    {
+        skip_failed = args.get< bool >
+            ( "chemistry", "skip_failed", false );
+        return super_t::init( args, mod );
+    };
+
     __host__ virtual int size_sh(  ) const override
     {
         auto res = super_t::size_sh(  );
@@ -119,26 +128,38 @@ struct solver_t : public ::chemistry::solver::default_t
                 if( bad_in )
                     continue;
             }
+            const auto T_start = d.T;
+            const auto e_start = d.e;
+            const auto y_start = d.y[ d.i_en ];
             for( d.iter = this->iter_max; d.iter > 0; )
                 if( this->solve( d, rls, bdt, eos ) )
                     break;
             //  The stiff - cell forensics print ( [chemistry]
-            //  dbg_iter:  cells using >= dbg_iter internal
-            //  steps report count + cell + T;  0 = off ).
+            //  dbg_iter: cells using >= dbg_iter internal
+            //  steps report iteration and temperature data; 0 = off).
             if( this->dbg_iter > 0 && threadIdx.x == 0
                 && this->iter_max - d.iter >= this->dbg_iter )
-                printf( "CHEMITER %d at %d %d %d  T %e\n",
+                printf( "CHEMITER %d at %d %d %d r %e th %e "
+                        "T %e T0 %e dt %e rho %e e0 %e y0 %e\n",
                         this->iter_max - d.iter,
                         idx_c[ 0 ], idx_c[ 1 ], idx_c[ 2 ],
-                        double( d.T ) );
-            //  Last - resort skip:  a cell whose solve
-            //  failed irrecoverably ( iter_max exhausted,
-            //  or the fallback itself NaN'd ) is simply
-            //  NOT written back ( d.load only READS bdt,
-            //  so skipping fix / T_hyd / save keeps the
-            //  pre - solve state untouched;  ledger cont.
-            //  50:  inner - rim wind - base cells NaN -
-            //  bombed the whole state ).
+                        double( bdt.geo.x_cc( 0, idx_c[ 0 ] ) ),
+                        double( bdt.geo.x_cc( 1, idx_c[ 1 ] ) ),
+                        double( d.T ), double( T_start ),
+                        double( d.t0 ), double( d.rho_cgs ),
+                        double( e_start ), double( y_start ) );
+            if( this->dbg_iter > 0 && threadIdx.x == 0
+                && d.lu_fail )
+                printf( "CHEMLU at %d %d %d r %e th %e T %e h %e\n",
+                        idx_c[ 0 ], idx_c[ 1 ], idx_c[ 2 ],
+                        double( bdt.geo.x_cc( 0, idx_c[ 0 ] ) ),
+                        double( bdt.geo.x_cc( 1, idx_c[ 1 ] ) ),
+                        double( d.T ), double( d.h ) );
+            //  Optionally retain the pre-solve state when
+            //  the finite iteration budget was exhausted.
+            if( skip_failed && d.iter <= 0 )
+                continue;
+            //  A non-finite result is never written back.
             {
                 const int i_th( threadIdx.x );
                 __shared__ int bad_cell;

@@ -361,9 +361,10 @@ struct disk_sat_t
             set_sat_comp( sp );
             return norm_mass( sp, rho );
         }
-        //  u slots:  n_i * m_A / rho0;  rho in the same
-        //  code units with rho0 = m_A  ->  target g = rho.
-        const auto rat = rho / g;
+        //  u slots:  n_i * m_A / rho0.  The mass sum is
+        //  g = rho * m_A in code units.
+        const auto rat = rho * type::float_t( phys::cgs::ma )
+            / g;
         for( int s = 0; s < n_sp; ++ s )
             sp[ s ] *= rat;
         return;

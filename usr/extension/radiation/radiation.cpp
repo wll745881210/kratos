@@ -33,7 +33,9 @@ void radiation_t::init_cond( mesh::block::dual_t & d )
 
 void radiation_t::read ( const input & args )
 {
-    is_first_run = true;
+    const auto binary = args.get< std::string >
+        ( "file", "binary", "" );
+    is_first_run = binary.empty(  );
     particle::radiation::base_t::read( args ); 
     args( "radiation", "hv_eV", hv_eV );
     n_hv = hv_eV.size(  );

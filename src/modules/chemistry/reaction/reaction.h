@@ -122,7 +122,21 @@ struct std_t : base_t
     f_t dlnk_dlnT( dat_T     & d, const bdt_T & ,
                    const eos_T &, const rls_T & ) const
     {
-        return pars[ 1 ] + pars[ 2 ] / d.T;
+        f_t res( 0 );
+        if( n_pars > 1 )
+        {
+            const f_t x = pars[ 1 ] * logf
+                        ( __abs1( d.T / 300 ) );
+            if( x >= -85 && x < 74 )
+                res += pars[ 1 ];
+        }
+        if( n_pars > 2 )
+        {
+            const f_t x = -pars[ 2 ] / d.T;
+            if( x >= -85 && x < 74 )
+                res += pars[ 2 ] / d.T;
+        }
+        return res;
     };
 
     template < class dat_T, class bdt_T,

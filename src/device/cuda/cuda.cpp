@@ -82,6 +82,18 @@ cuda_t::cuda_t(  )
                       const void * strm, void  **     args )
     {
         const auto stream = ( cudaStream_t ) ( strm );
+        //  Opt in once per kernel, and again if a later launch
+        //  needs more dynamic shared memory.  The default 48 KiB
+        //  limit otherwise rejects chemistry boundary kernels.
+        const auto it = smem_opt.find( ker );
+        if( s_sh > 48 * 1024 &&
+            ( it == smem_opt.end( ) || it->second < s_sh ) )
+        {
+            cuda_api( cudaFuncSetAttribute
+                ( ker, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                  s_sh ) );
+            smem_opt[ ker ] = s_sh;
+        }
         cuda_api( cudaLaunchKernel
                   ( ker, n_bl, n_th, args, s_sh, stream ) );
     };

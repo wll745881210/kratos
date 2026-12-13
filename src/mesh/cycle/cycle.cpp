@@ -40,7 +40,7 @@ void base_t::init( const input & args, mesh_t & mesh )
     args( "cycle", "t_0",                         t );
     args( "cycle", "t_lim",                   t_lim );
     args( "cycle", "dt_init",              * p_dt_h );
-    dt_cur = p_dt_h[ 0 ];     // what a pre-redc dt( ) reader must see
+    dt_cur = p_dt_h[ 0 ]; // pre-redc dt( ) must see
     args( "cycle", "dt_expand",           dt_expand );
     args( "cycle", "n_cycle_lim",       n_cycle_lim );
     top_up  = args.get< bool >
@@ -79,9 +79,6 @@ void base_t::redc_dt_start( mesh_t & mesh )
     if( dt_reduced )
         return;
     p_dev->cp_a( p_dt_h, p_dt, 1, stream );
-    //  A module may call dt( ) between redc_dt_start and redc_dt_finish
-    //  ( chemistry / radiation do );  the pre-split code returned the device
-    //  copy here,  so keep dt_cur in step with it.
     dt_cur = p_dt_h[ 0 ];
     p_dev->sync_stream          ( stream );
     mesh.p_com->reduce_all( * p_dt_h, comm::min, true );
@@ -93,12 +90,6 @@ void base_t::redc_dt_finish( mesh_t & mesh )
     if( dt_reduced )
         return;
     mesh.p_com->reduce_all_finish(  );
-    //  * p_dt_h is the reduced CFL dt.  Split the two meanings that used to
-    //  share p_dt_h[ 0 ]:
-    //    dt_use      -- the step ACTUALLY taken  ( b_d.dt_0 ,  print,  fuse );
-    //    p_dt_h[ 0 ] -- the UNCLAMPED CFL dt  ( the checkpoint value ),  so a
-    //                   restart cannot inherit an artificial top-up dt
-    //                   ( dead - ends M15 ).
     const float_t dt_use
         = top_up ? utils::min( * p_dt_h, t_lim - t )
                  : * p_dt_h;
@@ -115,11 +106,9 @@ void base_t::redc_dt_finish( mesh_t & mesh )
 }
 
 float_t base_t::dt(  ) const
-{
-    //  The step ACTUALLY taken --  not the CFL estimate in p_dt_h[ 0 ]
-    //  ( they differ on a t_lim top-up;  see the note in cycle.h ).
-    return dt_cur;
-}
+{   //  Actual step;
+    return top_up ? dt_cur : p_dt_h[ 0 ];
+}   // see docs/dev/analysis/cycle-top-up-design.md §10.
 
 bool base_t::step( mesh_t & mesh )
 {

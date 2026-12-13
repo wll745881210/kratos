@@ -223,4 +223,90 @@ struct rec_gen_t : ::chemistry::hydro::base_gen_t,
 
 //  The enroll - compatible default:  MHD PLM base.
 using rec_t = rec_gen_t< rec_mh_t >;
+
+//  Piecewise - constant control for positivity experiments.
+//  Host chemistry setup and CT storage are inherited; only the
+//  face reconstruction changes.
+struct rec_pcm_t : rec_t
+{
+    template< class dat_T, class bdt_T >
+    __device__ void operator(  )
+    ( dat_T & d, const bdt_T & b_d ) const
+    {
+        __syncthreads(  );
+        const int n_int = d.q.n_int;
+        for( int j = threadIdx.x; j < d.n_feff * n_int;
+             j += blockDim.x )
+        {
+            int i, n;
+            utils::divmod( i, n, j, n_int );
+            auto * ql = d.ql.at( i );
+            auto * qr = d.qr.at( i );
+            if( n == idx::bcc + d.axis )
+                ql[ n ] = qr[ n ] = d.q( i, n );
+            else
+            {
+                ql[ n ] = d.q( i - 1, n );
+                qr[ n ] = d.q( i, n );
+            }
+        }
+    };
+};
+
+//  Local first - order fallback for cells whose thermal pressure
+//  is small compared with kinetic / magnetic energy.  High - order
+//  reconstruction is retained everywhere else.
+struct rec_pos_t : rec_t
+{
+    mutable float_t pcm_ratio{ 0 };
+
+    __host__ void set_chem
+    ( const input & args, const sp_vec_t & species,
+      device::base_t & dev ) override
+    {
+        pcm_ratio = args.get< float_t >
+            ( "prob", "pcm_ratio", 0 );
+        return rec_t::set_chem( args, species, dev );
+    };
+
+    template< class dat_T, class bdt_T >
+    __device__ void operator(  )
+    ( dat_T & d, const bdt_T & b_d ) const
+    {
+        rec_t::operator( )( d, b_d );
+        __syncthreads(  );
+        using f_t = type::float_t;
+        const auto trouble = [ & ] ( const int j )
+        {
+            const f_t rho = d.q( j, idx::rho );
+            f_t ke( 0 ), b2( 0 );
+            for( int a = 0; a < 3; ++ a )
+            {
+                const f_t v = d.q( j, idx::mom + a );
+                const f_t b = d.q( j, idx::bcc + a );
+                ke += v * v;
+                b2 += b * b;
+            }
+            ke *= f_t( 0.5 ) * rho;
+            b2 *= f_t( 0.5 );
+            return d.q( j, idx::ene ) < pcm_ratio * ( ke + b2 );
+        };
+        for( int i = threadIdx.x; i < d.n_feff;
+             i += blockDim.x )
+        {
+            if( ! trouble( i - 1 ) && ! trouble( i ) )
+                continue;
+            auto * ql = d.ql.at( i );
+            auto * qr = d.qr.at( i );
+            for( int n = 0; n < d.q.n_int; ++ n )
+                if( n == idx::bcc + d.axis )
+                    ql[ n ] = qr[ n ] = d.q( i, n );
+                else
+                {
+                    ql[ n ] = d.q( i - 1, n );
+                    qr[ n ] = d.q( i, n );
+                }
+        }
+    };
+};
 };                         // namespace chemistry::mhd

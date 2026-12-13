@@ -221,7 +221,10 @@ struct dat_t
             const auto de = -e + __max1
                 ( y[ i_en ] * rho_cgs / eos.unit.ene0, 0 );
             if( ! ( __isnan( de ) || __isinf( de ) ) )
+            {
                 u_tgt[ idx::ene ] += de;
+                eos.sync_aux( bdt, idx, u_tgt, de );
+            }
         }
         u_tgt += eos.n_hyd;
         f2_t n_conv( rho * phys::cgs::ma / g[ 0 ] );

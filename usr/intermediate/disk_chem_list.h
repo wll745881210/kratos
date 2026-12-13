@@ -47,6 +47,7 @@ struct ppd_list_t : extension::chemistry::list_t
     disk_dust_t                      dust;
     disk_ionize_t                     ion;
     utils::const_list_t< ion_diff_t > ion_reac;
+    int                          T_cap_on;
     type::float_t                T_cap_lo;
     type::float_t                T_cap_hi;
 
@@ -79,6 +80,8 @@ struct ppd_list_t : extension::chemistry::list_t
         //  WBG19 regular_temp:  clamp T to [ T_cap_lo,
         //  T_cap_hi ]  at chemistry entry ( prep_dev,
         //  before the solve ).
+        T_cap_on = args.get< int >
+                   ( "chemistry", "T_cap_on", 1 );
         T_cap_lo = args.get< type::float_t >
                    ( "chemistry", "T_cap_lo", 10   );
         T_cap_hi = args.get< type::float_t >
@@ -189,7 +192,8 @@ struct ppd_list_t : extension::chemistry::list_t
         //  The T clamp ( WBG19 regular_temp ):  d.y is in
         //  SHARED memory --  single - thread write + sync;
         //  d.T is per - thread --  every thread sets it.
-        if( d.T > T_cap_hi || d.T < T_cap_lo )
+        if( T_cap_on &&
+            ( d.T > T_cap_hi || d.T < T_cap_lo ) )
         {
             const auto T_new = d.T > T_cap_hi ? T_cap_hi
                                               : T_cap_lo;

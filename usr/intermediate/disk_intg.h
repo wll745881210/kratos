@@ -370,6 +370,36 @@ struct stp_t : dynamics::mhd::integrator::sph_t< stp_t >
         f_t du_ene[ 3 ] = { f_t( 0 ), f_t( 0 ), f_t( 0 ) };
         f_t du_spe[ 3 ] = { f_t( 0 ), f_t( 0 ), f_t( 0 ) };
         f_t du_src( 0 ), du_src_r( 0 ), du_grav( 0 );
+        f_t du_ene_geo( 0 ), du_ene_grav( 0 );
+        const f_t ene_in = u[ idx::ene ];
+        const f_t rho_in = u[ idx::rho ];
+        const f_t m2_in = u[ idx::mom ] * u[ idx::mom ]
+            + u[ idx::mom + 1 ] * u[ idx::mom + 1 ]
+            + u[ idx::mom + 2 ] * u[ idx::mom + 2 ];
+        f_t b2_face( 0 );
+        for( int a = 0; a < 3; ++ a )
+        {
+            int fh[ 3 ] = { i[ 0 ], i[ 1 ], i[ 2 ] };
+            ++ fh[ a ];
+            const bool has_hi = b_d.geo.n_ceff[ a ] >= 2;
+            const f_t bh_0 = has_hi
+                ? b_d.fld.bf.at( fh, 0 )[ a ]
+                : b_d.fld.bf.at( i, 0 )[ a ];
+            f_t bc = f_t( 0.5 )
+                * ( b_d.fld.bf.at( i, 0 )[ a ] + bh_0 );
+            if( d.step != 0 )
+            {
+                const f_t bh_1 = has_hi
+                    ? b_d.fld.bf.at( fh, 1 )[ a ]
+                    : b_d.fld.bf.at( i, 1 )[ a ];
+                const f_t bc_1 = f_t( 0.5 )
+                    * ( b_d.fld.bf.at( i, 1 )[ a ] + bh_1 );
+                bc = f_t( 0.5 ) * ( bc + bc_1 );
+            }
+            b2_face += bc * bc;
+        }
+        const f_t ethf_in = ene_in - f_t( 0.5 ) * m2_in
+            / rho_in - f_t( 0.5 ) * b2_face;
         for( int a = 0; a < geo.n_dim; ++ a )
         {
             const f_t m0 = u[ idx::mom + 1 ];
@@ -446,16 +476,20 @@ struct stp_t : dynamics::mhd::integrator::sph_t< stp_t >
             if( dbg_slot >= 0 )
                 du_spe[ a ] = f_t( u[ dbg_slot ] ) - s0;
         }
+        const f_t ene_after_flux = u[ idx::ene ];
         f_t rho_src( 0 );
         const f_t * w_s = b_d.hyd.w.at( i );
         {
             const f_t m0 = u[ idx::mom + 1 ];
             const f_t m0r = u[ idx::mom ];
+            const f_t e0 = u[ idx::ene ];
             rho_src = f_t( w_s[ idx::rho ] );
             self.src_geo( u, w_s, b_d, i, x );
             du_src = u[ idx::mom + 1 ] - m0;
             du_src_r = u[ idx::mom ] - m0r;
+            du_ene_geo = u[ idx::ene ] - e0;
         }
+        const f_t ene_before_grav = u[ idx::ene ];
         if( enabled )
         {
             // Gravity must use the SAME cell - centered
@@ -510,6 +544,34 @@ struct stp_t : dynamics::mhd::integrator::sph_t< stp_t >
                                / ( 2 * rho_src );
             }
         }
+        du_ene_grav = u[ idx::ene ] - ene_before_grav;
+        const f_t ene_flux_res = ene_after_flux - ene_in
+            - du_ene[ 0 ] - du_ene[ 1 ] - du_ene[ 2 ];
+        const f_t ene_budget_res = u[ idx::ene ] - ene_in
+            - du_ene[ 0 ] - du_ene[ 1 ] - du_ene[ 2 ]
+            - du_ene_geo - du_ene_grav;
+        const f_t m2_out = u[ idx::mom ] * u[ idx::mom ]
+            + u[ idx::mom + 1 ] * u[ idx::mom + 1 ]
+            + u[ idx::mom + 2 ] * u[ idx::mom + 2 ];
+        const f_t ethf_out = u[ idx::ene ] - f_t( 0.5 )
+            * m2_out / u[ idx::rho ] - f_t( 0.5 ) * b2_face;
+        if( dbg )
+            printf( "DBGETH: r %.9e th %.9e step %d"
+                    " rho %.9e %.9e ethf %.9e %.9e b2f %.9e\n",
+                    double( x[ 0 ] ), double( x[ 1 ] ), d.step,
+                    double( rho_in ), double( u[ idx::rho ] ),
+                    double( ethf_in ), double( ethf_out ),
+                    double( b2_face ) );
+        if( dbg )
+            printf( "DBGENE: step %d in %.9e flx %.9e %.9e %.9e"
+                    " geo %.9e grav %.9e out %.9e"
+                    " res %.3e %.3e\n", d.step,
+                    double( ene_in ), double( du_ene[ 0 ] ),
+                    double( du_ene[ 1 ] ), double( du_ene[ 2 ] ),
+                    double( du_ene_geo ), double( du_ene_grav ),
+                    double( u[ idx::ene ] ),
+                    double( ene_flux_res ),
+                    double( ene_budget_res ) );
         if( dbg )
             printf( "DBG: i %d %d %d dt %e | th: flx %e %e %e"
                     " src %e | r: flx %e %e %e src %e grav %e |"

@@ -307,6 +307,9 @@ struct disk_gen_t
     template< class pol_T > __host__ void
     generate_once ( pol_T & pool, particle::base_t & mod )
     {
+        //  Restart must not inherit a different host RNG history.
+        std::srand( static_cast< unsigned >
+                    ( mod.p_mesh->p_cyc->i_cycle ) );
         if( mod.p_mesh->p_com->is_root(  ) )
             std::cout << "Generating/copying photons once"
                       << " ... "<< std::flush;
@@ -429,7 +432,9 @@ public:                         // Data
 public:
     virtual void read( const input & args ) override
     {
-        is_first_run = true;
+        const auto binary = args.get< std::string >
+            ( "file", "binary", "" );
+        is_first_run = binary.empty(  );
         particle::radiation::base_t::read( args );
         args( "radiation", "hv_eV", hv_eV );
         n_hv = hv_eV.size(  );

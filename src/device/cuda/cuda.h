@@ -1,5 +1,7 @@
 #pragma once
 
+#include <map>
+
 #include <curand_kernel.h>
 #include "../device.h"
 
@@ -53,6 +55,7 @@ public:                         // Type
     using rand_t = curandStateXORWOW_t;
 protected:                      // Data
     rand_t * rng_hd;
+    std::map< const void *, int > smem_opt;
 public:
     virtual void prep_rng( const size_t & n_rng = 1024 );
 };

@@ -44,24 +44,10 @@ public:                         // Data
     int             i_cycle;
     float2_t          t_lim;
     float2_t              t;
-    //  The dt of the CURRENT step -- what  b_d.dt_0  is set from,  and what
-    //  the print / fuse read.  It is the step ACTUALLY taken:  with
-    //  [ cycle ] t_lim_top_up = 1  the last step is shortened to land
-    //  exactly on t_lim,  so this holds the shortened value.  The
-    //  sub-step factor is applied on top of it by the dynamics module:
-    //      b_d.dt = b_d.dt_0 * itg.step_size( stp ).
-    float_t           dt_cur;
-    float_t       *    p_dt;
-    //  [ 0 ] the last CFL dt,  UNCLAMPED  ( the checkpoint / forensics
-    //  value --  a restart must not inherit an artificial top-up dt );
-    //  [ 1 ] the next step's device upper bound  ( the step taken
-    //  x dt_expand ).
-    float_t       *  p_dt_h;
-    float_t       dt_expand;
-    //  [ cycle ] t_lim_top_up  ( default false ):  false = do NOT shorten the
-    //  last step to land exactly on t_lim  ( t may overshoot by at most one
-    //  dt );  true = top up to t_lim exactly  ( cosmology / external
-    //  timelines ).   docs/analysis/cycle-top-up-design.md.
+    float_t          dt_cur;    // Current dt
+    float_t       *    p_dt;    // 2-elem , prev and current
+    float_t       *  p_dt_h;    // Host-side counterpart
+    float_t       dt_expand;    // Expansion factor for dt
     bool             top_up;
     device::stream_t stream;
 protected:                      // Module

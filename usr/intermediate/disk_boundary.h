@@ -52,6 +52,17 @@ struct ppd_in_t : phys_base_of< prx_T >
     //  the field and drags it at this rate ( the disk - wind
     //  anchoring ).   0 ( default ) = Omega_K( r_in ).
     type::float2_t omega_star;
+    int dual_on{ 0 };
+    type::float2_t gamma{ 1.6666666666666667 };
+
+    template< class d1d_T >
+    __device__ void sync_S( d1d_T & d, const int i ) const
+    {
+        if( dual_on )
+            d( i, d.n_int - 1 ) = d( i, idx::ene )
+                * pow( d( i, idx::rho ), 1 - gamma );
+        return;
+    };
 
     ////////// Functions //////////
     __host__ virtual void init
@@ -60,6 +71,9 @@ struct ppd_in_t : phys_base_of< prx_T >
         prof.read( args );
         omega_star = args.get< type::float2_t >
                      ( "boundary", "omega_star", 0 );
+        dual_on = args.get< int >( "prob", "dual_energy", 0 );
+        gamma = args.get< type::float2_t >
+            ( "dynamics", "gamma", 1.6666666666666667 );
         if( omega_star == 0 )
         {
             type::coord2_t x_min;
@@ -99,6 +113,7 @@ struct ppd_in_t : phys_base_of< prx_T >
                 d( i, n ) = d( n );
             d( i, idx::rho ) = rho;
             d( i, idx::ene ) = pre;
+            sync_S( d, i );
             //  The rigid - rotation angular momentum:  the
             //  stellar surface drags the field at
             //  omega_star ( the wind - anchoring BC ).
@@ -191,6 +206,27 @@ template< class prx_T = dynamics::mhd::proxy_t >
 struct ppd_out_t : phys_base_of< prx_T >
     ::template base_t< ppd_out_t< prx_T > >
 {
+    int dual_on{ 0 };
+    type::float2_t gamma{ 1.6666666666666667 };
+
+    __host__ void init
+    ( const input & args, mesh::mod_base_t & mod ) override
+    {
+        dual_on = args.get< int >( "prob", "dual_energy", 0 );
+        gamma = args.get< type::float2_t >
+            ( "dynamics", "gamma", 1.6666666666666667 );
+        return;
+    };
+
+    template< class d1d_T >
+    __device__ void sync_S( d1d_T & d, const int i ) const
+    {
+        if( dual_on )
+            d( i, d.n_int - 1 ) = d( i, idx::ene )
+                * pow( d( i, idx::rho ), 1 - gamma );
+        return;
+    };
+
     template< class d1d_T, class bdt_T >
     __device__ __forceinline__ void hydro
     ( d1d_T & d, const int i_3d[  ], bdt_T & b_d ) const
@@ -205,12 +241,12 @@ struct ppd_out_t : phys_base_of< prx_T >
         {
             //  The strip carries PRIMITIVES ( phys.h fills
             //  it from hyd.w ):  0 rho,  1 p,  2..4 v,
-            //  5..7 bcc,  8+ species MASS FRACTIONS.   So
-            //  only rho and p take the r^-2 wind falloff
-            //  ( T zero - gradient );  v and the fractions
-            //  are copied --  scaling the fractions would
-            //  break  sum y = 1  and poison the chemistry
-            //  EOS everywhere.
+            //  5..7 bcc,  8+ reduced number densities
+            //  q_i = n_i m_a / rho_u.  Only rho and p take
+            //  the r^-2 wind falloff ( T zero-gradient ); v
+            //  and q_i are copied.  Scaling q_i as well would
+            //  change molar abundances q_i/rho and poison the
+            //  chemistry EOS everywhere.
             //  Strip index i < 0 is the ghost OUTSIDE:
             //  cell n_r - 1 - i  ( phys.h's i_tgt ).   The
             //  old n_r - 1 + i pointed INWARD,  rc < 1,  so
@@ -222,6 +258,7 @@ struct ppd_out_t : phys_base_of< prx_T >
                 d( i, n ) = d( n );
             d( i, idx::rho ) = d( idx::rho ) * f_s;
             d( i, idx::ene ) = d( idx::ene ) * f_s;
+            sync_S( d, i );
         }
         return;
     };

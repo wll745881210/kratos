@@ -20,7 +20,13 @@ void base_t::init( const input & args, mesh::mesh_t & mesh )
     p_rie->init( args );
     p_itg->init( args, * this );
     p_eos->read( args );
-    return update   (  mesh );
+    update( mesh );
+    //  Binary files contain the physical state, but CT ghost
+    //  faces are boundary work data.  Rebuild them before the
+    //  first cons2prim/CFL pass after a restart.
+    if( mesh.is_restart(  ) )
+        p_bdk->act_bnd( mesh, 0 );
+    return;
 }
 
 void base_t::finalize( mesh::mesh_t & mesh )

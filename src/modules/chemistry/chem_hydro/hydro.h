@@ -28,7 +28,14 @@ struct block_data_t : dynamics::hydro::block_data_t
         T_hyd.init( f_new, geo.n_ceff, 0, 1, 1 );
         return super_t::setup( f_new );
     };
-    
+
+    __host__ virtual void read
+    ( const mesh::f_read_t & f_r )
+    {
+        T_hyd.read( f_r, "hydro_T_" );
+        return super_t::read( f_r );
+    };
+
     __host__ virtual void write
     ( const mesh::f_write_t & f_w )
     {

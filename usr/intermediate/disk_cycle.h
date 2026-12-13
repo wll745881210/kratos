@@ -27,9 +27,10 @@ struct disk_cycle_t : mesh::cycle::base_t
     //  not a transient.
     int dt_collapse_n;
     int n_collapse;
+    type::float2_t dt_restart_cap;
 
     __host__ disk_cycle_t(  ) : base_t(  ), dt_collapse( 0 ),
-        dt_collapse_n( 1 ), n_collapse( 0 )
+        dt_collapse_n( 1 ), n_collapse( 0 ), dt_restart_cap( 0 )
     {  };
 
     __host__ virtual void init
@@ -43,6 +44,14 @@ struct disk_cycle_t : mesh::cycle::base_t
         if( dt_collapse_n < 1 )
             dt_collapse_n = 1;
         n_collapse = 0;
+        dt_restart_cap = args.get< type::float2_t >
+            ( "cycle", "dt_restart_cap", 0 );
+        if( mesh.is_restart(  ) && dt_restart_cap > 0
+            && p_dt_h[ 0 ] > dt_restart_cap )
+        {
+            p_dt_h[ 0 ] = dt_restart_cap;
+            dt_cur = dt_restart_cap;
+        }
         return;
     };
 

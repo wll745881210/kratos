@@ -48,12 +48,13 @@ struct disk_buffer_t
         return;
     };
 
-    __host__ void read( const input & args )
+    __host__ void read
+    ( const input & args, const int on_default = 1 )
     {
         phys::unit_t< float2_t > unit;
         unit.init( args );
         on        = args.get< int >
-                        ( "buffer", "on", 1 ) > 0;
+                        ( "buffer", "on", on_default ) > 0;
         r_damp    = args.get< float2_t >
                         ( "buffer", "r_damp",    1.0 );
         l_damp    = args.get< float2_t >
