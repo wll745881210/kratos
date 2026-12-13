@@ -396,7 +396,15 @@ __host__ void driver_t::measure_hierarchy
 __host__ void driver_t::assert_hierarchy
 ( const type::float2_t & worst_agg, const type::float2_t & contraction )
 {
-    if( !( worst_agg <= type::float2_t( 1.e-10 ) ) )
+    //  The operator entries are stored in float_t.  At single
+    //  precision the device-vs-host relative mismatch sits on
+    //  the FP32 round-off floor (~1e-7), so the band scales
+    //  with the storage precision; 1e-5 still catches a real
+    //  aggregation error (which is O(1), not round-off).
+    const type::float2_t agg_band
+        = sizeof( type::float_t ) == sizeof( float )
+        ? type::float2_t( 1.e-5 ) : type::float2_t( 1.e-10 );
+    if( !( worst_agg <= agg_band ) )
     {
         std::printf( "CXX mf-agg FAIL :  the worst per-level"
                      " operator mismatch is %.3e\n", worst_agg );

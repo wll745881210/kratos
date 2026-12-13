@@ -40,19 +40,20 @@ __device__ __forceinline__ bool guard_bad
 //  CUDA has atomicExch for float but not double.  Exchange
 //  the bit representation so the diagnostic works at either
 //  precision without changing the accumulator layout.
+template< class F >
 __device__ __forceinline__ void guard_exch
-( type::float_t * p, const type::float_t & v )
+( F * p, const F & v )
 {
-    if constexpr( sizeof( type::float_t ) == sizeof( float ) )
+    if constexpr( sizeof( F ) == sizeof( float ) )
         atomicExch( reinterpret_cast< float * >( p ),
                     static_cast< float >( v ) );
     else
     {
-        static_assert( sizeof( type::float_t )
+        static_assert( sizeof( F )
                        == sizeof( unsigned long long ) );
         union bits_t
         {
-            type::float_t f;
+            F f;
             unsigned long long u;
         };
         bits_t bits;
